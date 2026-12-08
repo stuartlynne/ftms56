@@ -1,0 +1,59 @@
+--- a/drivers/bluetooth/btusb.c
++++ b/drivers/bluetooth/btusb.c
+@@ -35,6 +35,8 @@
+ static bool enable_autosuspend = IS_ENABLED(CONFIG_BT_HCIBTUSB_AUTOSUSPEND);
+ static bool enable_poll_sync = IS_ENABLED(CONFIG_BT_HCIBTUSB_POLL_SYNC);
+ static bool reset = true;
++/* Experimental USB event/data ordering workaround; zero preserves stock delay. */
++static unsigned int poll_sync_min_ms;
+ static bool auto_isoc_alt = IS_ENABLED(CONFIG_BT_HCIBTUSB_AUTO_ISOC_ALT);
+ 
+ static struct usb_driver btusb_driver;
+@@ -1168,16 +1170,18 @@
+ 
+ static int btusb_recv_event(struct btusb_data *data, struct sk_buff *skb)
+ {
+-	if (data->intr_interval) {
+-		/* Trigger dequeue immediately if an event is received */
+-		schedule_delayed_work(&data->rx_work, 0);
+-	}
++	int err;
+ 
+ 	/* Configure altsetting for HCI_USER_CHANNEL on SCO connected */
+ 	if (auto_isoc_alt && hci_dev_test_flag(data->hdev, HCI_USER_CHANNEL))
+ 		btusb_sco_connected(data, skb);
+ 
+-	return data->recv_event(data->hdev, skb);
++	/* Enqueue the event before allowing queued ACL data to follow it. */
++	err = data->recv_event(data->hdev, skb);
++	if (data->intr_interval)
++		schedule_delayed_work(&data->rx_work, 0);
++
++	return err;
+ }
+ 
+ static int btusb_recv_intr(struct btusb_data *data, void *buffer, int count)
+@@ -1512,6 +1516,12 @@
+ 		data->intr_interval = msecs_to_jiffies(urb->interval);
+ 		break;
+ 	}
++
++	/* A single 1 ms poll interval can be shorter than event endpoint lag.
++	 * Bound the diagnostic floor to 20 ms; keep the existing queue/lifecycle.
++	 */
++	data->intr_interval = max_t(unsigned long, data->intr_interval,
++		msecs_to_jiffies(min(poll_sync_min_ms, 20U)));
+ 
+ done:
+ 	usb_free_urb(urb);
+@@ -4490,6 +4500,10 @@
+ module_param(reset, bool, 0644);
+ MODULE_PARM_DESC(reset, "Send HCI reset command on initialization");
+ 
++module_param(poll_sync_min_ms, uint, 0444);
++MODULE_PARM_DESC(poll_sync_min_ms, "Experimental minimum ACL poll-sync delay in ms (0=stock, capped at 20)");
++MODULE_INFO(ftms56_patch, "poll-sync-floor-v1");
++
+ MODULE_AUTHOR("Marcel Holtmann <marcel@holtmann.org>");
+ MODULE_DESCRIPTION("Generic Bluetooth USB driver ver " VERSION);
+ MODULE_VERSION(VERSION);
