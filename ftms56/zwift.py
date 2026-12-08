@@ -88,6 +88,7 @@ def nested(values: dict, key: int) -> dict:
 @dataclass
 class State:
     ratio: float | None = None
+    ratio_revision: int = 0
     grade: float = 0
     grade_updated: float | None = None
     rider_kg: float = 75
@@ -129,7 +130,7 @@ class State:
             if data[0] == 0x41 or requested == 0:
                 # Use this bridge's identity, never a captured trainer serial.
                 content = (uint_field(1, 512) + bytes_field(2, b"".join(varint(n) for n in (0, 1, 0))) +
-                           bytes_field(3, (self.display_name or self.identity + " KICKR6").encode()) +
+                           bytes_field(3, (self.display_name or self.identity + " vKICKR6").encode()) +
                            bytes_field(6, (self.serial_id or self.identity + "-kickr6").encode()) +
                            bytes_field(7, b"1") + bytes_field(8, uint_field(1, 1) + uint_field(2, 20)))
                 # The older 0x41 identity query uses a nested content wrapper;
@@ -195,6 +196,7 @@ class State:
             for key, value in pending.items():
                 setattr(self, key, value)
             if "ratio" in pending:
+                self.ratio_revision += 1
                 self.gearing.update(self.ratio)
             if "grade" in pending:
                 self.grade_updated = time.monotonic()

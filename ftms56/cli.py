@@ -30,6 +30,15 @@ def parser():
     ble_browse = commands.add_parser("ble-discover", help="scan for BLE trainers (requires the ble extra)")
     ble_browse.add_argument("--timeout", type=positive, default=8)
     ble_browse.add_argument("--ble-adapter", default="hci0")
+    adapters = commands.add_parser("controllers-adapters", help="read BLE peripheral capabilities and validate distinct virtual adapters")
+    adapters.add_argument("--left-adapter", help="proposed virtual left adapter address or hci name")
+    adapters.add_argument("--right-adapter", help="proposed virtual right adapter address or hci name")
+    controllers = commands.add_parser("controllers-discover", help="identify Zwift Play controllers without starting a proxy")
+    controllers.add_argument("--timeout", type=positive, default=8)
+    controllers.add_argument("--ble-adapter", default="hci0")
+    controllers.add_argument("--inspect", action="store_true", help="briefly connect to read firmware/battery and disconnect; no protocol writes")
+    controllers.add_argument("--address", help="limit results and optional inspection to this advertised Play address")
+    controllers.add_argument("--output", type=Path, help="save JSON identification evidence")
     inspect = commands.add_parser("inspect", help="read services/features without changing trainer resistance")
     inspect.add_argument("--trainer", required=True)
     inspect.add_argument("--trainer-port", type=int, default=36866)
@@ -95,6 +104,8 @@ def load_config(path):
         if not isinstance(values["trainer_host"], str):
             raise ValueError("trainer_host must be a hostname or IPv4 address")
         values["trainer_host"] = socket.gethostbyname(values["trainer_host"])
+    if values.get("backup_trainer_host"):
+        values["backup_trainer_host"] = socket.gethostbyname(values["backup_trainer_host"])
     if values.get("trace"):
         if not isinstance(values["trace"], str):
             raise ValueError("trace must be a filename string")
@@ -124,13 +135,34 @@ def main(argv=None):
         if args.command == "discover":
             print(json.dumps(discover(args.timeout), indent=2))
             return 0
-        if args.command == "ble-discover" or getattr(args, "ble_address", None):
+        if args.command in ("ble-discover", "controllers-discover", "controllers-adapters") or getattr(args, "ble_address", None) or (config and (config.backup_ble_address or config.power_meter_address)):
             from importlib.metadata import PackageNotFoundError, version
             try:
                 if int(version("bleak").split(".")[0]) < 3:
                     raise PackageNotFoundError
             except PackageNotFoundError:
                 raise RuntimeError("BLE mode requires: python -m pip install '.[ble]'") from None
+        if args.command == "controllers-adapters":
+            import asyncio
+            from .controllers import discover_adapters, peripheral_pair
+            if bool(args.left_adapter) != bool(args.right_adapter):
+                raise ValueError("Specify both --left-adapter and --right-adapter")
+            result=asyncio.run(discover_adapters())
+            if args.left_adapter:
+                result["proposed_pair"]=peripheral_pair(result,args.left_adapter,args.right_adapter)
+            print(json.dumps(result,indent=2))
+            return 0
+        if args.command == "controllers-discover":
+            import asyncio
+            from .controllers import discover as discover_controllers
+            result = asyncio.run(discover_controllers(args.timeout, args.ble_adapter, args.inspect, args.address))
+            rendered = json.dumps(result, indent=2) + "\n"
+            if args.output:
+                args.output.write_text(rendered)
+                print(f"Saved Play identification to {args.output}")
+            else:
+                print(rendered, end="")
+            return 1 if result["errors"] else 0
         if args.command == "ble-discover":
             import asyncio
             from .ble import discover as discover_ble
@@ -157,16 +189,19 @@ def main(argv=None):
             print(json.dumps(asdict(config), indent=2))
             return 0
         # Prevent accidental self-proxying via one of this host's LAN addresses.
-        if not config.ble_address:
+        targets = ([] if config.ble_address else [(host, config.trainer_port)])
+        if config.backup_trainer_host:
+            targets.append((config.backup_trainer_host, config.backup_trainer_port))
+        for upstream_host, upstream_port in targets:
             route = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
-                route.connect((host, config.trainer_port))
-                if route.getsockname()[0] == host and config.trainer_port in (
+                route.connect((upstream_host, upstream_port))
+                if route.getsockname()[0] == upstream_host and upstream_port in (
                         config.http_port, config.kickr5_port, config.kickr6_port):
                     raise ValueError("upstream points to this bridge's own address/port")
             finally:
                 route.close()
-        bridge = Bridge(config)
+        bridge = Bridge(config, config_path=args.config)
 
         def stop(signum, frame):
             bridge.stopping = True

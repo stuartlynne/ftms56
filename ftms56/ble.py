@@ -127,6 +127,8 @@ async def worker(sock, address, adapter, timeout):
     client = None
     try:
         async with asyncio.timeout(timeout):
+            from .controllers import resolve_adapter
+            adapter = await resolve_adapter(adapter)
             device = await BleakScanner.find_device_by_address(address, timeout=timeout,
                                                                bluez={"adapter": adapter})
             if device is None:
@@ -175,10 +177,13 @@ class BleWorker:
             self.process.wait(timeout=1)
 
 
-async def discover(timeout=8, adapter="hci0"):
+async def discover(timeout=8, adapter="hci0", power_only=False):
     from bleak import BleakScanner
+    from .controllers import resolve_adapter
+    adapter = await resolve_adapter(adapter)
     devices = await BleakScanner.discover(timeout=timeout, return_adv=True,
-        service_uuids=["00001818-0000-1000-8000-00805f9b34fb", "00001826-0000-1000-8000-00805f9b34fb"],
+        service_uuids=(["00001818-0000-1000-8000-00805f9b34fb"] if power_only else
+                       ["00001818-0000-1000-8000-00805f9b34fb", "00001826-0000-1000-8000-00805f9b34fb"]),
         bluez={"adapter": adapter})
     return [dict(name=a.local_name or d.name, address=d.address, rssi=a.rssi,
                  services=a.service_uuids) for d, a in devices.values()]

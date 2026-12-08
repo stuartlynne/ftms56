@@ -1,1 +1,2 @@
-*.csv text eol=lf
+# Unified diff context lines require a leading space, including blank/tab lines.
+patches/*.patch whitespace=-blank-at-eol,-space-before-tab

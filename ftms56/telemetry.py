@@ -14,6 +14,7 @@ class Telemetry:
     speed_mps: float | None = None
     resistance: float | None = None
     updated: float | None = None
+    power_updated: float | None = None
     speed_updated: float | None = None
     cadence_updated: float | None = None
 
@@ -48,6 +49,8 @@ class Telemetry:
                     offset += size
             for name, value in readings.items():
                 setattr(self, name, value)
+                if name == "power":
+                    self.power_updated = now
                 if name in ("speed_mps", "cadence"):
                     setattr(self, name.removesuffix("_mps") + "_updated", now)
             self.updated = now
@@ -55,7 +58,7 @@ class Telemetry:
             if len(data) < 4:
                 raise ProtocolError("short cycling power measurement")
             self.power = struct.unpack_from("<h", data, 2)[0]
-            self.updated = now
+            self.updated = self.power_updated = now
 
     def speed(self, physical_ratio: float, circumference: float, now: float, max_age: float = 5) -> float | None:
         if self.speed_updated is not None and now - self.speed_updated <= max_age:

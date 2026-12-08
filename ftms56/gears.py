@@ -1,4 +1,7 @@
-"""Display-only estimates from community and locally captured Zwift ratios."""
+"""Community/captured ratio tables for display and provisional shift prediction.
+
+Zwift ratios remain authoritative; ambiguous predictions must be skipped.
+"""
 
 from collections import deque
 

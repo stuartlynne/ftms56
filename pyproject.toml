@@ -13,6 +13,7 @@ dependencies = []
 
 [project.optional-dependencies]
 ble = ["bleak>=3.0.2,<4"]
+play = ["bleak>=3.0.2,<4", "cryptography>=43,<48"]
 
 [project.scripts]
 ftms56 = "ftms56.cli:main"

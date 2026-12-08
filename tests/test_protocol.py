@@ -106,7 +106,7 @@ def test_gear_status_reply_and_own_device_identity():
     answer = state.notifications.pop()[1]
     wrapper = fields(answer[1:])
     content = fields(fields(wrapper[2])[1])
-    assert content[3] == b"test-bridge KICKR6"
+    assert content[3] == b"test-bridge vKICKR6"
     assert content[6] == b"test-bridge-kickr6"
     assert fields(content[8]) == {1: 1, 2: 20}
     assert state.receive(bytes.fromhex("000800")) == "status"

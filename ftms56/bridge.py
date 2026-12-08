@@ -1,32 +1,43 @@
 """One selector loop owns all TCP sockets and serialized trainer transactions."""
 
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import errno
 import importlib.resources
 import ipaddress
 import json
 import logging
 import math
+import os
+from pathlib import Path
 import selectors
 import socket
 import struct
+import tempfile
 import time
 from uuid import UUID
 from urllib.parse import urlsplit
 
 from . import __version__
 from .avahi import Publisher, SERVICE
+from .discovery import TrainerDiscovery
 from .physics import Translation, equivalent_grade
 from .protocol import (
     BIKE_DATA, CHARACTERISTICS, CONTROL, DISCOVER, FEATURES, FTMS, NOTIFY, POWER_RANGE,
     READ, SUBSCRIBE, UNEXPECTED, UNSUPPORTED, WRITE, WRITE_FAILED, Z_ASYNC,
     Z_CHARACTERISTICS, Z_RX, Z_TX, ZWIFT, Decoder, Packet, ProtocolError,
     characteristics, parse_simulation, service_uuids, simulation,
-    CYCLING_POWER, WAHOO_CONTROL, wahoo_circumference,
+    CYCLING_POWER, POWER_DATA, WAHOO_CONTROL, wahoo_circumference,
 )
 from .telemetry import Telemetry
+from .power import MeterConnection, PowerMux, bike_with_power, cycling_with_power
 from .zwift import State, riding_data
+from .shift_prediction import ShiftPrediction
+from .play_repeat import valid_delay, valid_max_shifts
+from .shift_diagnostics import ShiftDiagnostics
+from .play_protocol import valid_thresholds
+from .play_commit import ProvisionalShifts, valid_single_window
+from .play_haptics import shift_key
 
 LOG = logging.getLogger(__name__)
 MAX_OUTPUT = 1024 * 1024
@@ -40,6 +51,15 @@ class Config:
     ble_address: str | None = None
     ble_adapter: str = "hci0"
     ble_connect_timeout: float = 35
+    preferred_upstream: str | None = None
+    power_meter_address: str | None = None
+    power_meter_name: str | None = None
+    power_meter_adapter: str | None = None
+    power_primary: str = "trainer"
+    backup_ble_address: str | None = None
+    backup_trainer_host: str | None = None
+    backup_trainer_port: int = 36866
+    trainer_serial: str | None = None
     bind: str = "0.0.0.0"
     http_port: int = 36865
     kickr6_port: int = 36866
@@ -50,6 +70,8 @@ class Config:
     hide_kickr5: bool = False
     mdns: bool = True
     physical_ratio: float = 50 / 16
+    chainring_teeth: int | None = None
+    rear_cog_teeth: int | None = None
     circumference: float = 2.105
     shift_mode: str = "grade"
     shift_baseline_circumference: float = 2.0
@@ -62,11 +84,37 @@ class Config:
     request_timeout: float = 5
     heartbeat_interval: float = 10
     trace: str | None = None
+    play_proxy_config: str | None = None
 
     def __post_init__(self):
         # Do hostname lookup once in the CLI, never inside the service loop.
         ipaddress.IPv4Address(self.trainer_host)
         ipaddress.IPv4Address(self.bind)
+        if self.trainer_serial is not None and (not isinstance(self.trainer_serial, str) or not self.trainer_serial.strip()):
+            raise ValueError("trainer serial must be a nonempty string")
+        if self.backup_ble_address and (self.ble_address or self.backup_trainer_host):
+            raise ValueError("BLE backup requires a TCP primary")
+        if self.backup_trainer_host:
+            if not self.ble_address:
+                raise ValueError("TCP backup requires a BLE primary")
+            ipaddress.IPv4Address(self.backup_trainer_host)
+        for address in (self.backup_ble_address,):
+            if address and (len(address.split(":")) != 6 or any(len(v) != 2 for v in address.split(":")) or len(bytes.fromhex(address.replace(":", ""))) != 6):
+                raise ValueError("backup BLE address must be a Bluetooth MAC address")
+        if not 0 < self.backup_trainer_port <= 65535:
+            raise ValueError("backup trainer port must be within 1..65535")
+        if self.power_primary not in ("trainer", "meter"):
+            raise ValueError("power primary must be trainer or meter")
+        if self.power_primary == "meter" and not self.power_meter_address:
+            raise ValueError("meter primary requires power_meter_address")
+        if self.power_meter_address:
+            parts = self.power_meter_address.split(":")
+            if len(parts) != 6 or any(len(p) != 2 for p in parts) or len(bytes.fromhex("".join(parts))) != 6:
+                raise ValueError("power meter must be a Bluetooth MAC address")
+            if self.power_meter_address.upper() in {str(self.ble_address).upper(), str(self.backup_ble_address).upper()}:
+                raise ValueError("Select trainer power instead of opening a second BLE connection to the trainer")
+        if self.preferred_upstream not in (None, "tcp", "ble"):
+            raise ValueError("preferred_upstream must be tcp or ble")
         if self.ble_address is not None:
             try:
                 parts = self.ble_address.split(":")
@@ -78,6 +126,11 @@ class Config:
             raise ValueError("BLE connection timeout must be positive and finite")
         if self.shift_mode not in ("grade", "circumference"):
             raise ValueError("shift mode must be grade or circumference")
+        if self.chainring_teeth is not None or self.rear_cog_teeth is not None:
+            if any(type(value) is not int or not 1 <= value <= 100
+                   for value in (self.chainring_teeth, self.rear_cog_teeth)):
+                raise ValueError("chainring and rear cog must both be whole tooth counts within 1..100")
+            self.physical_ratio = self.shift_baseline_ratio = self.chainring_teeth / self.rear_cog_teeth
         if not math.isfinite(self.shift_baseline_ratio) or self.shift_baseline_ratio <= 0:
             raise ValueError("shift baseline ratio must be positive and finite")
         wahoo_circumference(self.shift_baseline_circumference)
@@ -95,6 +148,8 @@ class Config:
         ports = [self.http_port, self.kickr6_port, self.kickr5_port]
         if len(set(ports)) != 3 or not all(0 < x <= 65535 for x in [*ports, self.trainer_port]):
             raise ValueError("listener ports must be distinct and within 1..65535")
+        if self.backup_trainer_host in ("127.0.0.1", self.bind) and self.backup_trainer_port in ports:
+            raise ValueError("backup address would connect back to this bridge")
         if not self.ble_address and self.trainer_host in ("127.0.0.1", self.bind) and self.trainer_port in ports:
             raise ValueError("upstream address would connect back to this bridge")
 
@@ -137,13 +192,34 @@ class Request:
 
 
 class Bridge:
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, config_path=None):
         self.config = config
+        self.config_path = Path(config_path).expanduser().resolve() if config_path else None
+        self.discovery = TrainerDiscovery()
+        self.power_discovery = TrainerDiscovery("power")
+        self.controller_discovery = TrainerDiscovery("controllers")
+        from .play_process import PlayProcess
+        self.play_proxy = PlayProcess(config.play_proxy_config)
+        self.prediction = ShiftPrediction()
+        self.shift_diagnostics = ShiftDiagnostics()
+        self.provisional_shifts = ProvisionalShifts()
+        self.local_shift_display = None
+        self.play_proxy_fd = None
+        self.play_proxy_process = None
+        self.power_mux = PowerMux()
+        self.power_meter = None
+        self.power_meter_revision = 0
+        self.last_power_source = None
+        self.raw_bike = self.raw_cycling = None
+        self.raw_bike_updated = self.raw_cycling_updated = None
+        self.pending_upstream = None
+        self.backup_discovery_checked = False
         self.selector = selectors.DefaultSelector()
         self.channels = set()
         self.clients = set()
         self.upstream = None
         self.ble_worker = None
+        self.upstream_status = None
         self.ble_waiting = False
         self.active_profile = None
         self.queue = deque()
@@ -158,6 +234,7 @@ class Bridge:
         self.circumference_written = None
         self.circumference_updated = None
         self.circumference_error = None
+        self.circumference_scale_percent = 100.0
         self.ratio_matches_table = None
         self.last_checked_ratio = None
         self.feature_value = b""
@@ -200,10 +277,16 @@ class Bridge:
                                             difficulty_percent=self.difficulty_percent,
                                             zwift_baseline_percent=self.config.zwift_difficulty,
                                             shift_method=self.config.shift_mode,
+                                            circumference_scale_percent=self.circumference_scale_percent,
                                             shift_baseline_circumference_m=self.config.shift_baseline_circumference,
                                             shift_baseline_ratio=self.config.shift_baseline_ratio,
                                             physical_ratio=self.config.physical_ratio,
+                                            power_primary=self.config.power_primary,
+                                            power_meter_address=self.config.power_meter_address,
+                                            power_meter_name=self.config.power_meter_name,
+                                            power_source=self.power_mux.active,
                                             upstream_transport="ble" if self.config.ble_address else "tcp",
+                                            upstream_status=self.upstream_status,
                                             packet_hex=packet.encode().hex())) + "\n")
 
     def _register(self, sock, kind, profile=None, connected=True):
@@ -261,11 +344,31 @@ class Bridge:
                     raise
             self.event(f"HTTP on {self.config.bind}:{self.config.http_port}; connecting to trainer")
             self._connect()
+            if self.config_path and not self.redundant_endpoints():
+                self.discovery.start(self.config.ble_adapter)
         except Exception:
             self.close()
             raise
 
+    def redundant_endpoints(self, config=None):
+        c = config or self.config
+        if not (c.backup_ble_address or c.backup_trainer_host):
+            return None
+        return dict(tcp=dict(host=c.backup_trainer_host or c.trainer_host,
+                             port=c.backup_trainer_port if c.ble_address else c.trainer_port),
+                    ble=dict(address=c.ble_address or c.backup_ble_address,
+                             adapter=c.ble_adapter, connect_timeout=c.ble_connect_timeout))
+
     def _connect(self):
+        endpoints = self.redundant_endpoints()
+        if endpoints:
+            from .redundancy import RedundantWorker
+            self.ble_waiting = True
+            self.ble_worker = RedundantWorker("ble" if self.config.ble_address else "tcp", endpoints, self.config.trainer_serial)
+            self.upstream = self._register(self.ble_worker.sock, "upstream")
+            self.connect_deadline = time.monotonic() + self.config.ble_connect_timeout + 20
+            self.event("Connecting DIRCON and BLE; verifying trainer identity")
+            return
         if self.config.ble_address:
             from .ble import BleWorker
             self.ble_waiting = True
@@ -297,6 +400,9 @@ class Bridge:
             self.clients.remove(ch)
             self.queue = deque(r for r in self.queue if r.client is not ch)
             if not self.clients:
+                self.prediction.reset(time.monotonic())
+                self.shift_diagnostics.reset_session();self.local_shift_display=None
+                self.provisional_shifts.reset()
                 self.active_profile = None
                 if self.config.shift_mode == "circumference" and self.circumference_written is not None:
                     self.queue.clear()
@@ -323,6 +429,7 @@ class Bridge:
             self.ble_worker.close()
             self.ble_worker = None
         self.ble_waiting = False
+        self.upstream_status = None
         self.upstream = None
         self.ready = self.shifting_available = self.control_ready = self.control_requested = False
         self.active_profile = None
@@ -344,6 +451,12 @@ class Bridge:
         self.feature_value = b""
         self.power_range = (0, 2000, 1)
         self.telemetry = Telemetry()
+        self.power_mux.trainer = type(self.power_mux.trainer)()
+        self.raw_bike = self.raw_cycling = None
+        self.raw_bike_updated = self.raw_cycling_updated = None
+        self.prediction.reset(time.monotonic())
+        self.shift_diagnostics.reset_session();self.local_shift_display=None
+        self.provisional_shifts.reset()
         self.zwift = State(identity=self.config.name, display_name=self.config.shifting_name, serial_id=self.config.shifting_id)
         self.translation = None
         self.trainer_grade = None
@@ -356,6 +469,10 @@ class Bridge:
         # discovery request. Allow its previous connection to drain/release.
         self.next_connect = now + (1 if session_reset else self.backoff)
         self.backoff = min(self.backoff * 2, 30)
+        if self.pending_upstream is not None:
+            self.config, self.pending_upstream = self.pending_upstream, None
+            self.backoff = 1
+            self.next_connect = now
 
     def _enqueue(self, packet, client=None, callback=None, tag=""):
         request = Request(packet, client, callback, tag)
@@ -371,7 +488,7 @@ class Bridge:
         self.current = self.queue.popleft()
         self.sequence = (self.sequence + 1) & 255
         self.current.seq = self.sequence
-        self.current.deadline = now + self.config.request_timeout
+        self.current.deadline = now + (max(15, self.config.request_timeout) if self.redundant_endpoints() else self.config.request_timeout)
         p = self.current.packet
         self._send(self.upstream, Packet(p.op, self.sequence, p.code, p.body))
 
@@ -476,7 +593,7 @@ class Bridge:
                 identity_override = self.config.shifting_id if profile == "kickr6" else None
                 suffix = hashlib.sha256((identity_override or self.config.name + profile).encode()).digest()[:5]
                 mac = "-".join(f"{x:02X}" for x in b"\x02" + suffix)
-                display_name = (self.config.shifting_name if profile == "kickr6" else None) or f"{self.config.name} {profile.upper()}"
+                display_name = (self.config.shifting_name if profile == "kickr6" else None) or f"{self.config.name} v{profile.upper()}"
                 self.publishers.append(Publisher(display_name, SERVICE, port,
                                                   [f"serial-number={identity_override or self.config.name + '-' + profile}",
                                                    f"mac-address={mac}", f"ble-service-uuids={uuids}"]))
@@ -497,7 +614,7 @@ class Bridge:
             else:
                 self._register(sock, "http")
             return
-        if not self.ready or (listener.profile == "kickr6" and not self.shifting_available) or (
+        if self.pending_upstream is not None or not self.ready or (listener.profile == "kickr6" and not self.shifting_available) or (
                 self.active_profile is not None and self.active_profile != listener.profile) or len(self.clients) >= 4:
             self.counters["rejected_clients"] += 1
             sock.close()
@@ -598,11 +715,22 @@ class Bridge:
         value = wahoo_circumference(metres)
         metres = struct.unpack("<H", value[1:])[0] / 10000
         self.circumference_requested = metres
+        self.shift_diagnostics.note('trainer-write-queued',time=time.monotonic(),circumference_mm=metres*1000)
+        predicted = dict(self.prediction.pending[-1]) if self.prediction.pending else None
+        if predicted:
+            self.prediction.counts['trainer_queued'] += 1
+            self.prediction.note('trainer-queued',id=predicted['id'],circumference_mm=metres*1000)
 
         def written(reply, _):
             if reply.code:
                 self.circumference_error = "Trainer rejected circumference write"
                 raise ProtocolError(self.circumference_error)
+            if predicted:
+                self.prediction.counts['trainer_acked'] += 1
+                self.prediction.last_trainer_ack_ms=round((time.monotonic()-predicted['time'])*1000,1)
+                self.prediction.note('trainer-ack',id=predicted['id'],circumference_mm=metres*1000,
+                                     latency_ms=self.prediction.last_trainer_ack_ms)
+            self.shift_diagnostics.note('trainer-write-ack',time=time.monotonic(),circumference_mm=metres*1000)
             self.circumference_written = metres
             self.circumference_updated = time.monotonic()
             self.circumference_error = None
@@ -612,7 +740,7 @@ class Bridge:
 
         self._enqueue(Packet(WRITE, body=WAHOO_CONTROL + value), callback=written, tag="circumference")
 
-    def _apply_ratio(self):
+    def _apply_ratio(self, haptic_event=None):
         ratio = self.zwift.ratio
         if ratio != self.last_checked_ratio:
             self.last_checked_ratio = ratio
@@ -622,10 +750,28 @@ class Bridge:
                        (f"{estimate['preset']} gear {estimate['gear_label']} ({estimate['confidence']})"
                         if self.ratio_matches_table else "MISMATCH"),
                        logging.INFO if self.ratio_matches_table else logging.WARNING)
-        metres = self.config.shift_baseline_circumference * ratio / self.config.shift_baseline_ratio
+        if self.prediction.pending or self.prediction.confirmed_target is not None:
+            ratio = self.prediction.ratio
+        if self.prediction.enabled and time.monotonic()>=self.prediction.cooldown_until:
+            provisional=self.provisional_shifts.ratio(ratio,self.zwift.gearing)
+            if provisional is not None:ratio=provisional
+        previous=self.local_shift_display['ratio'] if self.local_shift_display else None
+        if previous is None or abs(previous-ratio)>.0002:
+            direction=0 if previous is None else (1 if ratio>previous else -1)
+            self.local_shift_display=self.shift_diagnostics.display(ratio,self.zwift.gearing,direction,time.monotonic())
+            self.shift_diagnostics.note('trainer-gear-requested',display=self.local_shift_display,
+                                        provisional=len(self.provisional_shifts.steps))
+        metres = (self.config.shift_baseline_circumference * ratio / self.config.shift_baseline_ratio
+                  * self.circumference_scale_percent / 100)
         try:
             value = wahoo_circumference(metres)
         except ProtocolError as exc:
+            if self.provisional_shifts.steps:
+                self.provisional_shifts.reset();self._apply_ratio();return
+            if self.prediction.pending:
+                self.prediction.cancel('Predicted circumference outside trainer range',time.monotonic(),cooldown=1)
+                self._apply_ratio()
+                return
             message = f"Ratio {ratio:g}: {exc}; retaining last circumference"
             if message != self.circumference_error:
                 self.event(message, logging.WARNING)
@@ -634,8 +780,48 @@ class Bridge:
         metres = struct.unpack("<H", value[1:])[0] / 10000
         if metres != self.circumference_requested:
             self._set_circumference(metres)
+            if haptic_event is not None and self.prediction.enabled:
+                try:
+                    self.play_proxy.command(dict(action='shift-haptic',side=haptic_event['side'],
+                                                 key=shift_key(haptic_event),time=time.monotonic()))
+                except ValueError as exc:
+                    # Feedback failure must never interrupt trainer control.
+                    self.shift_diagnostics.note('haptic-dispatch-error',error=str(exc))
+
+    def set_circumference_scale(self, percent):
+        if (isinstance(percent, bool) or not isinstance(percent, (int, float)) or
+                not math.isfinite(percent) or not 50 <= percent <= 150):
+            raise ValueError("percent must be a finite number within 50..150")
+        if self.config.shift_mode != "circumference":
+            raise RuntimeError("Circumference scaling requires circumference shifting mode")
+        if percent != self.circumference_scale_percent:
+            self.circumference_scale_percent = float(percent)
+            self.last_translation = 0
+            self.event(f"GUI circumference scale set to {percent:g}%")
+
+    def drivetrain(self):
+        return dict(chainring_teeth=self.config.chainring_teeth, rear_cog_teeth=self.config.rear_cog_teeth,
+                    ratio=self.config.physical_ratio, persistent=self.config_path is not None)
+
+    def set_drivetrain(self, chainring_teeth, rear_cog_teeth):
+        # Config validates both counts and derives both calibration ratios.
+        if chainring_teeth is None or rear_cog_teeth is None:
+            raise ValueError("Enter both chainring and rear cog tooth counts")
+        if self.pending_upstream is not None:
+            raise RuntimeError("Wait for the trainer connection change to finish")
+        updated = replace(self.config, chainring_teeth=chainring_teeth, rear_cog_teeth=rear_cog_teeth)
+        if self.config_path:
+            values = json.loads(self.config_path.read_text())
+            values.update(chainring_teeth=chainring_teeth, rear_cog_teeth=rear_cog_teeth,
+                          physical_ratio=updated.physical_ratio, shift_baseline_ratio=updated.shift_baseline_ratio)
+            self._save_config(values)
+        self.config = updated
+        self.queue = deque(r for r in self.queue if r.tag not in ("translation", "circumference"))
+        self.last_translation = 0
+        self.event(f"Physical drivetrain set to {chainring_teeth}/{rear_cog_teeth} ({updated.physical_ratio:.4f})")
 
     def _restore_baseline(self):
+        self.prediction.cancel("Baseline restored", time.monotonic())
         if self.config.shift_mode == "circumference" and self.circumference_requested is not None:
             self.queue = deque(r for r in self.queue if r.tag != "circumference")
             self._set_circumference(self.config.shift_baseline_circumference)
@@ -733,7 +919,14 @@ class Bridge:
         elif packet.op == WRITE and uuid == Z_RX:
             try:
                 previous_unknown = self.zwift.unknown_messages
+                previous_revision = self.zwift.ratio_revision
                 action = self.zwift.receive(packet.value)
+                if self.zwift.ratio_revision != previous_revision:
+                    corrections=self.prediction.counts['corrections']
+                    self.prediction.observe(self.zwift.ratio, time.monotonic())
+                    if self.prediction.counts['corrections']!=corrections:self.provisional_shifts.reset()
+                    self.shift_diagnostics.observe(self.zwift.ratio,self.zwift.gearing,time.monotonic())
+
                 if action == "status" and self.zwift.unknown_messages > previous_unknown:
                     self.event("Unsupported optional Zwift GET; returned empty status: " + packet.value.hex(), logging.WARNING)
                 self.wind, self.crr, self.cw = self.zwift.wind, self.zwift.crr, self.zwift.cw
@@ -783,12 +976,24 @@ class Bridge:
         self._trace("trainer-in", packet)
         if packet.op == NOTIFY:
             uuid = packet.uuid
+            now = time.monotonic()
+            old_power_time = self.telemetry.power_updated
             if uuid == WAHOO_CONTROL and self.config.shift_mode == "circumference":
                 self.event("Wahoo control notification: " + packet.value.hex())
             try:
                 self.telemetry.receive(uuid, packet.value)
             except ProtocolError as exc:
                 self.event(str(exc), logging.WARNING)
+                if uuid in (BIKE_DATA, POWER_DATA):
+                    return
+            if self.telemetry.power_updated != old_power_time and (uuid == BIKE_DATA or
+                    self.raw_bike_updated is None or now-self.raw_bike_updated>.5 or
+                    not int.from_bytes(self.raw_bike[:2], "little") & 64):
+                self.power_mux.trainer.observe(self.telemetry.power, now)
+            if uuid == BIKE_DATA:
+                self.raw_bike, self.raw_bike_updated = packet.value, now
+            elif uuid == POWER_DATA:
+                self.raw_cycling, self.raw_cycling_updated = packet.value, now
             r = self.current
             private = False
             if uuid == CONTROL and r is not None and r.cp:
@@ -812,7 +1017,13 @@ class Bridge:
                 if r.reply is not None:
                     self._finish()
             if not private:
-                self._notify(uuid, packet.value)
+                value = packet.value
+                if self.config.power_meter_address and self.selected_power(now)[0] == "meter":
+                    if uuid == POWER_DATA:
+                        return  # External samples drive CPM at the meter's actual rate.
+                    if uuid == BIKE_DATA:
+                        value = bike_with_power(value, None)
+                self._notify(uuid, value)
             return
         r = self.current
         if r is None or packet.seq != r.seq or packet.op != r.packet.op:
@@ -825,31 +1036,257 @@ class Bridge:
         if packet.code or not (r.cp or r.wahoo) or r.indication is not None:
             self._finish()
 
+    def _power_trainer_connected(self):
+        if not self.ready or not self.upstream or not self.upstream.connected or self.ble_waiting:
+            return False
+        return not self.upstream_status or any(v["connected"] and v["verified"] for v in self.upstream_status["links"].values())
+
+    def selected_power(self, now=None):
+        now = time.monotonic() if now is None else now
+        return self.power_mux.select(self.config.power_primary, self._power_trainer_connected(),
+                                     bool(self.power_meter and self.power_meter.ready), now,
+                                     enabled=bool(self.config.power_meter_address))
+
+    def power_status(self, now=None):
+        now = time.monotonic() if now is None else now
+        active, watts = self.selected_power(now)
+        devices = {"trainer":dict(id="trainer", name="Trainer power", transport="trainer", available=self._power_trainer_connected())}
+        trainer_addresses = {str(self.config.ble_address).upper(), str(self.config.backup_ble_address).upper()}
+        for device in self.power_discovery.devices:
+            if device["address"].upper() not in trainer_addresses:
+                devices[device["id"]] = device
+        meter_id = None
+        if self.config.power_meter_address:
+            adapter = self.config.power_meter_adapter or self.config.ble_adapter
+            address = self.config.power_meter_address.upper()
+            meter_id = f"ble:{adapter}:{address}"
+            devices.setdefault(meter_id,dict(id=meter_id,name=self.config.power_meter_name or "Configured power meter",
+                                            transport="ble",address=address,adapter=adapter,available=False))
+        return dict(devices=list(devices.values()),
+                    primary_id=meter_id if self.config.power_primary=="meter" else "trainer",
+                    standby_id="trainer" if self.config.power_primary=="meter" else meter_id,
+                    active_id=meter_id if active=="meter" else "trainer" if active=="trainer" else None,
+                    active=active,power=watts,fallback=active is not None and active!=self.config.power_primary,
+                    trainer=dict(connected=self._power_trainer_connected(),**self.power_mux.trainer.status(now)),
+                    meter=self.power_meter.status(now) if self.power_meter else None,
+                    scanning=self.power_discovery.process is not None, scanned=self.power_discovery.completed,
+                    errors=self.power_discovery.errors,persistent=self.config_path is not None)
+
+    def select_power(self, device_id):
+        selection=self.power_status()
+        device=next((d for d in selection["devices"] if d["id"]==device_id),None)
+        if device is None:
+            raise ValueError("Select a discovered power meter or trainer power")
+        if device_id=="trainer":
+            updated=replace(self.config,power_primary="trainer")
+        else:
+            updated=replace(self.config,power_primary="meter",power_meter_address=device["address"],
+                            power_meter_adapter=device["adapter"],power_meter_name=device["name"])
+        if self.config_path:
+            values=json.loads(self.config_path.read_text())
+            values["power_primary"]=updated.power_primary
+            for key in ("power_meter_address","power_meter_adapter","power_meter_name"):
+                value=getattr(updated,key)
+                if value is not None:
+                    values[key]=value
+            self._save_config(values)
+        if (updated.power_meter_address,updated.power_meter_adapter)!=(self.config.power_meter_address,self.config.power_meter_adapter):
+            if self.power_meter:
+                self.power_meter.close()
+                self.power_meter=None
+            self.power_mux.meter=type(self.power_mux.meter)()
+            self.power_meter_revision=0
+        self.config=updated
+        self.event(f"Primary power source selected: {device['name']}")
+
+    def _meter_measurement(self, data, now):
+        from .power import cycling_power
+        watts,_=cycling_power(data)
+        self.power_mux.meter.observe(watts,now)
+        self._trace("power-meter-in",Packet(NOTIFY,body=POWER_DATA+data))
+
+    def _publish_selected_power(self, watts, now):
+        bike=self.raw_bike if self.raw_bike_updated is not None and now-self.raw_bike_updated<=2.5 else None
+        cycling=self.raw_cycling if self.raw_cycling_updated is not None and now-self.raw_cycling_updated<=2.5 else None
+        self._notify(BIKE_DATA,bike_with_power(bike,watts))
+        self._notify(POWER_DATA,cycling_with_power(cycling,watts))
+
+    def _tick_power(self, now):
+        if self.config.power_meter_address and self.power_meter is None:
+            self.power_meter=MeterConnection(self.config.power_meter_address,
+                                            self.config.power_meter_adapter or self.config.ble_adapter,
+                                            self._meter_measurement,self.config.ble_connect_timeout)
+        if self.power_meter:
+            self.power_meter.tick(now)
+            if not self.power_meter.ready:
+                self.power_mux.meter=type(self.power_mux.meter)()
+            if self.ready and BIKE_DATA not in self.internal_subscriptions:
+                self._ensure_subscriptions((BIKE_DATA,))
+        source,watts=self.selected_power(now)
+        changed=source!=self.last_power_source
+        if changed:
+            self.event("Power source: "+str(self.last_power_source)+" → "+str(source))
+            self.last_power_source=source
+        if self.power_meter:
+            new_sample=self.power_meter.revision!=self.power_meter_revision
+            self.power_meter_revision=self.power_meter.revision
+            if watts is not None and (changed or source=="meter" and new_sample):
+                self._publish_selected_power(watts,now)
+
+    def current_trainer(self):
+        if self.config.ble_address:
+            address = self.config.ble_address.upper()
+            return dict(id=f"ble:{self.config.ble_adapter}:{address}", transport="ble", name="Configured trainer",
+                        address=address, adapter=self.config.ble_adapter, available=False)
+        return dict(id=f"tcp:{self.config.trainer_host}:{self.config.trainer_port}", transport="tcp",
+                    name="Configured trainer", address=self.config.trainer_host,
+                    port=self.config.trainer_port, available=False)
+
+    def backup_trainer(self):
+        if self.config.backup_ble_address:
+            address = self.config.backup_ble_address.upper()
+            return dict(id=f"ble:{self.config.ble_adapter}:{address}", transport="ble", name="Standby trainer",
+                        address=address, adapter=self.config.ble_adapter, available=False)
+        if self.config.backup_trainer_host:
+            host, port = self.config.backup_trainer_host, self.config.backup_trainer_port
+            return dict(id=f"tcp:{host}:{port}", transport="tcp", name="Standby trainer",
+                        address=host, port=port, available=False)
+        return None
+
+    def trainer_selection(self):
+        current = self.current_trainer()
+        own_serials = {f"{self.config.name}-kickr5", f"{self.config.name}-kickr6", self.config.shifting_id}
+        devices = {d["id"]: d for d in self.discovery.devices if d.get("serial") not in own_serials - {None} and d.get("trainer_candidate", True)}
+        devices.setdefault(current["id"], current)
+        backup = self.backup_trainer()
+        if backup:
+            devices.setdefault(backup["id"], backup)
+        devices = sorted(devices.values(), key=lambda d: (d["transport"] != "tcp", d["name"], d["id"]))
+        preferred = next((d["id"] for d in devices if d["transport"] == "tcp" and d["available"]), current["id"])
+        if self.config.preferred_upstream == current["transport"]:
+            preferred = current["id"]
+        return dict(devices=devices, current_id=current["id"], backup_id=backup["id"] if backup else None, default_id=preferred,
+                    scanning=self.discovery.process is not None, scanned=self.discovery.completed,
+                    errors=self.discovery.errors, switching=self.pending_upstream is not None,
+                    can_switch=not self.clients and self.pending_upstream is None,
+                    preference=self.config.preferred_upstream,
+                    persistent=self.config_path is not None)
+
+    def _save_config(self, values):
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", dir=self.config_path.parent, delete=False) as f:
+                temporary = Path(f.name)
+                json.dump(values, f, indent=2)
+                f.write("\n")
+            os.chmod(temporary, self.config_path.stat().st_mode & 0o777)
+            temporary.replace(self.config_path)
+        finally:
+            if temporary and temporary.exists():
+                temporary.unlink()
+
+    def select_trainer(self, device_id):
+        if self.clients or self.pending_upstream is not None:
+            raise RuntimeError("Disconnect Zwift before changing the trainer connection")
+        selection = self.trainer_selection()
+        device = next((d for d in selection["devices"] if d["id"] == device_id), None)
+        if device is None:
+            raise ValueError("Select a discovered trainer; scan again if it is no longer listed")
+        opposite = [d for d in selection["devices"] if d["transport"] != device["transport"] and d["available"]]
+        old_current = self.current_trainer()
+        backup = (old_current if old_current["transport"] != device["transport"] else self.backup_trainer())
+        if backup is None and len(opposite) == 1:
+            backup = opposite[0]
+        if device["transport"] == "tcp":
+            updated = replace(self.config, ble_address=None, trainer_host=device["address"], trainer_port=device["port"],
+                              backup_trainer_host=None, backup_ble_address=backup["address"] if backup else None,
+                              ble_adapter=backup.get("adapter", self.config.ble_adapter) if backup else self.config.ble_adapter)
+            route = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                route.connect((updated.trainer_host, updated.trainer_port))
+                if route.getsockname()[0] == updated.trainer_host and updated.trainer_port in (
+                        updated.http_port, updated.kickr5_port, updated.kickr6_port):
+                    raise ValueError("Cannot select this bridge as its own upstream")
+            finally:
+                route.close()
+        else:
+            updated = replace(self.config, trainer_host="127.0.0.1", ble_address=device["address"], ble_adapter=device["adapter"],
+                              backup_ble_address=None, backup_trainer_host=backup["address"] if backup else None,
+                              backup_trainer_port=backup["port"] if backup else 36866)
+        updated = replace(updated, preferred_upstream=device["transport"])
+        same_upstream = (device_id == selection["current_id"] and
+                         self.redundant_endpoints() == self.redundant_endpoints(updated))
+        if self.config_path:
+            values = json.loads(self.config_path.read_text())
+            if not isinstance(values, dict):
+                raise ValueError("Configuration file must contain a JSON object")
+            values["preferred_upstream"] = updated.preferred_upstream
+            for key in ("backup_ble_address", "backup_trainer_host", "backup_trainer_port"):
+                values.pop(key, None)
+            if updated.backup_ble_address:
+                values["backup_ble_address"] = updated.backup_ble_address
+                values["ble_adapter"] = updated.ble_adapter
+            if updated.backup_trainer_host:
+                values.update(backup_trainer_host=updated.backup_trainer_host, backup_trainer_port=updated.backup_trainer_port)
+            if updated.ble_address:
+                values.pop("trainer_host", None)
+                values.update(ble_address=updated.ble_address, ble_adapter=updated.ble_adapter)
+            else:
+                values.pop("ble_address", None)
+                values.update(trainer_host=updated.trainer_host, trainer_port=updated.trainer_port)
+            self._save_config(values)
+        if same_upstream:
+            self.config = updated
+            return
+        self.pending_upstream = updated
+        self.event(f"Selected {device['transport'].upper()} trainer {device['name']} ({device['address']})")
+        if self.ready and self.config.shift_mode == "circumference" and self.circumference_written is not None:
+            self.queue.clear()
+            self._set_circumference(self.config.shift_baseline_circumference,
+                after=lambda: self._lost("Changing upstream after restoring baseline", session_reset=True))
+        else:
+            self._lost("Changing selected trainer connection", session_reset=True)
+
+    def controller_status(self):
+        scan = self.controller_discovery
+        return dict(**self.play_proxy.status(),prediction=self.prediction.status(),
+                    scanning=scan.process is not None, scanned=scan.completed,
+                    scan_age_s=None if scan.completed_at is None else round(time.monotonic()-scan.completed_at, 1),
+                    devices=scan.devices, errors=scan.errors)
+
     def status(self):
         now = time.monotonic()
         telemetry = asdict(self.telemetry)
-        for key in ("updated", "speed_updated", "cadence_updated"):
+        for key in ("updated", "power_updated", "speed_updated", "cadence_updated"):
             value = telemetry.pop(key)
             telemetry[key + "_age_s"] = None if value is None else round(now - value, 2)
+        _, selected_watts = self.selected_power(now)
+        telemetry["power"] = selected_watts
         profile_connections = {profile: sum(c.profile == profile for c in self.clients)
                                for profile in ("kickr5", "kickr6")}
         upstream_connected = bool(self.upstream and self.upstream.connected and not self.ble_waiting)
         upstream_address = (f"BLE {self.config.ble_address} ({self.config.ble_adapter})" if self.config.ble_address else
                             f"{self.config.trainer_host}:{self.config.trainer_port}")
+        if self.upstream_status:
+            upstream_connected = upstream_connected and any(l["connected"] and l["verified"] for l in self.upstream_status["links"].values())
         upstream_state = ("Connected" if self.ready else "Discovering services" if upstream_connected
                           else "Connecting" if self.upstream else "Disconnected; retrying")
+        if self.upstream_status and not upstream_connected:
+            upstream_state = "Both trainer links unavailable; retrying"
         return dict(version=__version__, uptime_s=round(now - self.started),
                     trainer=upstream_address, upstream_transport="ble" if self.config.ble_address else "tcp",
-                    ready=self.ready, connected=upstream_connected,
+                    ready=self.ready and upstream_connected, connected=upstream_connected,
+                    trainer_selection=self.trainer_selection(),
+                    redundancy=self.upstream_status,
                     active_profile=self.active_profile, clients=len(self.clients),
                     links=dict(wahoo=dict(state=upstream_state, connected=upstream_connected,
-                                          ready=self.ready, address=upstream_address),
+                                          ready=self.ready and upstream_connected, address=upstream_address),
                                **{profile: dict(connected=count > 0, clients=count,
                                                 port=getattr(self.config, profile + "_port"),
                                                 advertised=self.config.mdns and self.ready and
                                                     (not self.config.hide_kickr5 if profile == "kickr5" else self.shifting_available),
                                                 name=(self.config.shifting_name if profile == "kickr6" else None) or
-                                                     f"{self.config.name} {profile.upper()}")
+                                                     f"{self.config.name} v{profile.upper()}")
                                   for profile, count in profile_connections.items()}),
                     shifting_available=self.shifting_available, shifting_experimental=True,
                     control_ready=self.control_ready, mode=self.zwift.mode,
@@ -866,7 +1303,11 @@ class Bridge:
                     translation=asdict(self.translation) if self.translation else None,
                     stale_telemetry=self.stale_telemetry,
                     physical_ratio=self.config.physical_ratio, trainer_mass_kg=self.config.trainer_mass_kg,
+                    drivetrain=self.drivetrain(),
+                    power_sources=self.power_status(now),
+                    controllers=self.controller_status(),
                     shifting=dict(method=self.config.shift_mode,
+                                  scale_percent=self.circumference_scale_percent,
                                   baseline_circumference_mm=self.config.shift_baseline_circumference * 1000,
                                   baseline_ratio=self.config.shift_baseline_ratio,
                                   requested_circumference_mm=None if self.circumference_requested is None else self.circumference_requested * 1000,
@@ -909,7 +1350,7 @@ class Bridge:
         if len(raw_body) < length:
             return
         code, mime = "200 OK", "text/html; charset=utf-8"
-        if method == b"POST" and path == b"/api/difficulty":
+        if method == b"POST" and path in (b"/api/difficulty", b"/api/circumference-scale", b"/api/drivetrain", b"/api/power/scan", b"/api/power/select", b"/api/controllers/scan", b"/api/controllers/control", b"/api/trainers/scan", b"/api/trainers/select"):
             mime = "application/json"
             origin = headers.get(b"origin")
             if origin and urlsplit(origin).netloc.lower() != headers.get(b"host", "").lower():
@@ -919,21 +1360,108 @@ class Bridge:
             else:
                 try:
                     settings = json.loads(raw_body[:length])
-                    if not isinstance(settings, dict) or set(settings) != {"percent"}:
-                        raise ValueError("Expected an object containing percent")
-                    self.set_difficulty(settings["percent"])
-                    body = json.dumps(self.status()["difficulty"]).encode()
-                except (ValueError, UnicodeDecodeError) as exc:
+                    if path == b"/api/controllers/control":
+                        repeat_command=(isinstance(settings,dict) and set(settings)=={"action","rate"} and
+                                        settings["action"]=="repeat" and type(settings["rate"]) is int and settings["rate"] in (0,5,6,7,8,9))
+                        delay_command=(isinstance(settings,dict) and set(settings)=={"action","delay_ms"} and
+                                       settings["action"]=="repeat-delay" and valid_delay(settings["delay_ms"]))
+                        max_shifts_command=(isinstance(settings,dict) and set(settings)=={'action','count'} and
+                                            settings['action']=='max-auto-shifts' and valid_max_shifts(settings['count']))
+                        threshold_command=(isinstance(settings,dict) and set(settings)=={'action','press','release'} and
+                                           settings['action']=='thresholds' and valid_thresholds(settings['press'],settings['release']))
+                        window_command=(isinstance(settings,dict) and set(settings)=={'action','window_ms'} and
+                                      settings['action']=='single-press-window' and valid_single_window(settings['window_ms']))
+                        fast_release_command=(isinstance(settings,dict) and set(settings)=={"action","enabled"} and
+                                              settings["action"]=="fast-release" and type(settings["enabled"]) is bool)
+                        if not isinstance(settings,dict) or (not repeat_command and not delay_command and not fast_release_command and not max_shifts_command and not threshold_command and not window_command and settings not in ({"action":"test-start"},{"action":"test-stop"},{"action":"start"},{"action":"stop"},{"action":"rearm"},{"action":"retry-left"},{"action":"retry-right"},
+                                                                                 {"action":"swap","enabled":True},{"action":"swap","enabled":False},
+                                                                                 {"action":"hardware","enabled":True},{"action":"hardware","enabled":False},
+                                                                                 {"action":"prediction","enabled":True},{"action":"prediction","enabled":False},
+                                                                                 {"action":"local-shift-haptics","enabled":True},{"action":"local-shift-haptics","enabled":False})):
+                            raise ValueError("Unknown Play control command")
+                        self.event('Play control requested: '+json.dumps(settings,sort_keys=True))
+                        self.shift_diagnostics.note('control-request',command=settings)
+                        if settings['action']=='test-start':
+                            self.play_proxy.command({'action':'trace','enabled':True})
+                            self.shift_diagnostics.start(Path.home()/'.local/state/ftms56/shift-tests',self.play_proxy.status())
+                        elif settings['action']=='test-stop':
+                            self.play_proxy.command({'action':'trace','enabled':False})
+                            self.shift_diagnostics.stop()
+                        elif settings['action']=='prediction':
+                            if type(settings['enabled']) is not bool:raise ValueError('Prediction enabled must be boolean')
+                            self.prediction.enabled=settings['enabled']
+                            self.prediction.cancel('Prediction setting changed',time.monotonic())
+                            if self._prediction_ready() and self.zwift.ratio is not None:self._apply_ratio()
+                        elif settings["action"]=="start":
+                            self.play_proxy.start()
+                            if self.shift_diagnostics.file:
+                                self.play_proxy.command({'action':'trace','enabled':True})
+                                self.shift_diagnostics.note('controller-trace-resumed')
+                        else:self.play_proxy.command(settings)
+                        body=json.dumps(self.controller_status()).encode()
+                    elif path == b"/api/controllers/scan":
+                        if settings != {}:
+                            raise ValueError("Expected an empty object")
+                        if self.clients:
+                            raise RuntimeError("Disconnect Zwift before scanning for Play controllers")
+                        if self.discovery.process or self.power_discovery.process:
+                            raise RuntimeError("Wait for the current Bluetooth scan to finish")
+                        self.controller_discovery.start(self.config.ble_adapter)
+                        body = json.dumps(self.controller_status()).encode()
+                    elif path == b"/api/power/scan":
+                        if settings != {}:
+                            raise ValueError("Expected an empty object")
+                        if self.clients:
+                            raise RuntimeError("Disconnect Zwift before scanning for power meters")
+                        self.power_discovery.start(self.config.power_meter_adapter or self.config.ble_adapter)
+                        body = json.dumps(self.power_status()).encode()
+                    elif path == b"/api/power/select":
+                        if not isinstance(settings, dict) or set(settings) != {"id"}:
+                            raise ValueError("Expected an object containing id")
+                        self.select_power(settings["id"])
+                        body = json.dumps(self.power_status()).encode()
+                    elif path == b"/api/difficulty":
+                        if not isinstance(settings, dict) or set(settings) != {"percent"}:
+                            raise ValueError("Expected an object containing percent")
+                        self.set_difficulty(settings["percent"])
+                        body = json.dumps(self.status()["difficulty"]).encode()
+                    elif path == b"/api/drivetrain":
+                        if not isinstance(settings, dict) or set(settings) != {"chainring_teeth", "rear_cog_teeth"}:
+                            raise ValueError("Expected chainring_teeth and rear_cog_teeth")
+                        self.set_drivetrain(**settings)
+                        body = json.dumps(self.drivetrain()).encode()
+                    elif path == b"/api/circumference-scale":
+                        if not isinstance(settings, dict) or set(settings) != {"percent"}:
+                            raise ValueError("Expected an object containing percent")
+                        self.set_circumference_scale(settings["percent"])
+                        body = json.dumps(dict(percent=self.circumference_scale_percent)).encode()
+                    else:
+                        if not isinstance(settings, dict) or set(settings) != (set() if path.endswith(b"/scan") else {"id"}):
+                            raise ValueError("Expected {} for scan or an object containing id for selection")
+                        if path.endswith(b"/scan"):
+                            if self.clients:
+                                raise RuntimeError("Disconnect Zwift before scanning for trainers")
+                            self.backup_discovery_checked = False
+                            self.discovery.start(self.config.ble_adapter)
+                        else:
+                            self.select_trainer(settings["id"])
+                        body = json.dumps(self.trainer_selection()).encode()
+                except RuntimeError as exc:
+                    code, body = "409 Conflict", json.dumps(dict(error=str(exc))).encode()
+                except (ValueError, UnicodeDecodeError, OSError) as exc:
                     code, body = "400 Bad Request", json.dumps(dict(error=str(exc))).encode()
         elif method != b"GET":
             code, body = "405 Method Not Allowed", b"Method not allowed\n"
         elif path == b"/":
             body = self.html
+        elif path == b"/api/shift-status":
+            mime, body = "application/json", json.dumps(dict(self.shift_diagnostics.status(),local=self.local_shift_display)).encode()
         elif path == b"/api/status":
             mime, body = "application/json", json.dumps(self.status()).encode()
         elif path == b"/healthz":
-            code = "200 OK" if self.ready else "503 Service Unavailable"
-            mime, body = "text/plain", b"ready\n" if self.ready else b"trainer unavailable\n"
+            healthy = self.status()["ready"]
+            code = "200 OK" if healthy else "503 Service Unavailable"
+            mime, body = "text/plain", b"ready\n" if healthy else b"trainer unavailable\n"
         else:
             code, body = "404 Not Found", b"Not found\n"
         self._http_reply(ch, code, mime, body)
@@ -969,6 +1497,31 @@ class Bridge:
             if ch not in self.channels:
                 break
             if ch is self.upstream:
+                if self.redundant_endpoints() and packet.op == 0:
+                    from .redundancy import READY, STATUS
+                    if packet.body.startswith(STATUS) and not packet.code:
+                        previous = self.upstream_status
+                        self.upstream_status = json.loads(packet.body[len(STATUS):])
+                        serial = self.upstream_status.get("serial")
+                        if serial and self.config.trainer_serial is None:
+                            self.config = replace(self.config, trainer_serial=serial)
+                            if self.config_path:
+                                try:
+                                    values = json.loads(self.config_path.read_text())
+                                    values["trainer_serial"] = serial
+                                    self._save_config(values)
+                                except (OSError, ValueError) as exc:
+                                    self.event(f"Could not save verified trainer serial: {exc}", logging.WARNING)
+                        if previous and previous.get("telemetry_source") != self.upstream_status.get("telemetry_source"):
+                            self.event("Trainer telemetry: " + str(self.upstream_status.get("last_switch")))
+                        continue
+                    if packet.code or packet.body != READY or not self.ble_waiting:
+                        raise ProtocolError("Redundant upstream helper failed")
+                    self.ble_waiting = False
+                    self.counters["reconnects"] += 1
+                    self.event("Verified trainer link connected; standby connects independently")
+                    self._bootstrap()
+                    continue
                 if self.config.ble_address and packet.op == 0:
                     from .ble import READY
                     if packet.code or packet.body != READY or not self.ble_waiting:
@@ -1004,10 +1557,76 @@ class Bridge:
         else:
             self._interest(ch)
 
+    def _prediction_ready(self):
+        return (self.ready and self.control_ready and self.active_profile=='kickr6' and
+                self.zwift.mode=='SIM' and self.config.shift_mode=='circumference')
+
+    def _sync_play_pipe(self):
+        process=self.play_proxy.process
+        fd=process.stdout.fileno() if process and process.poll() is None else None
+        if fd==self.play_proxy_fd and process is self.play_proxy_process:return
+        if self.play_proxy_fd is not None:
+            try:self.selector.unregister(self.play_proxy_fd)
+            except KeyError:pass
+        self.play_proxy_fd=fd;self.play_proxy_process=process
+        if fd is not None:self.selector.register(fd,selectors.EVENT_READ,'play-events')
+
+    def _tick_play(self,now):
+        self.play_proxy.tick()
+        while self.play_proxy.events:
+            event=self.play_proxy.events.popleft()
+            if isinstance(event,dict) and event.get('diagnostic'):
+                self.shift_diagnostics.note('controller-'+event['kind'],event=event)
+                continue
+            if (not isinstance(event,dict) or event.get('kind') not in ('press','cancel','preview','discard') or
+                    event.get('side') not in ('left','right') or
+                    type(event.get('id')) is not int or type(event.get('time')) not in (int,float) or
+                    not math.isfinite(event['time']) or event.get('direction') not in (-1,1)):
+                continue
+            haptic_event=None
+            if event['kind']=='preview':
+                self.provisional_shifts.add(event)
+                self.shift_diagnostics.note('shift-provisional',event=event)
+                haptic_event=event
+            elif event['kind']=='discard':
+                self.provisional_shifts.discard(event['tokens'])
+                self.shift_diagnostics.note('shift-discarded',event=event)
+            elif event['kind']=='cancel':
+                self.provisional_shifts.reset()
+                self.prediction.cancel(event.get('reason','Controller reset'),now,cooldown=.15)
+                self.shift_diagnostics.pending.clear()
+                self.shift_diagnostics.expected=self.shift_diagnostics.actual
+                self.shift_diagnostics.note('controller-cancel',event=event)
+            else:
+                self.shift_diagnostics.press(event,self.zwift.gearing,now)
+                if event.get('token'):self.provisional_shifts.sent(event['token'])
+                if self.prediction.press(event,self.zwift.gearing,now,ready=self._prediction_ready()):
+                    haptic_event=event
+            self.provisional_shifts.expire(now)
+            if self._prediction_ready() and self.zwift.ratio is not None:
+                self._apply_ratio(haptic_event=haptic_event if -.01<=now-event['time']<=.2 else None)
+        if not self.play_proxy.process or not self._prediction_ready():
+            self.prediction.cancel('Controller or trainer session unavailable',now)
+        if self.prediction.expire(now):self.provisional_shifts.reset()
+        self.provisional_shifts.expire(now)
+        if not self.play_proxy.process or not self._prediction_ready():self.provisional_shifts.reset()
+        if self._prediction_ready() and self.zwift.ratio is not None:self._apply_ratio()
+
     def step(self, timeout=.25):
+        # Wake directly on controller IPC, rather than waiting for the next
+        # trainer telemetry packet or one-second controller status report.
+        self._sync_play_pipe()
+        if self.prediction.pending:
+            timeout=min(timeout,max(0,self.prediction.pending[0]["time"]+self.prediction.timeout-time.monotonic()))
+        if self.config.power_meter_address:
+            timeout = min(timeout, .05)
         for key, mask in self.selector.select(timeout):
             if self.stopping:
                 return
+            if key.data=='play-events':
+                try:self._tick_play(time.monotonic())
+                except (OSError,ProtocolError,ValueError) as exc:self._lost(f'Play shift dispatch: {exc}')
+                continue
             ch = key.data
             if ch not in self.channels:
                 continue
@@ -1032,6 +1651,18 @@ class Bridge:
             return
         now = time.monotonic()
         try:
+            self.discovery.tick(now)
+            self.power_discovery.tick(now)
+            self.controller_discovery.tick(now)
+            self._tick_play(now)
+            self._tick_power(now)
+            if self.discovery.completed and not self.backup_discovery_checked and not self.clients and not self.pending_upstream:
+                self.backup_discovery_checked = True
+                if not self.redundant_endpoints():
+                    candidates = [d for d in self.trainer_selection()["devices"]
+                                  if d["available"] and d.get("trainer_candidate", True) and d["transport"] != self.current_trainer()["transport"]]
+                    if len(candidates) == 1:
+                        self.select_trainer(self.current_trainer()["id"])
             if self.upstream is None and now >= self.next_connect:
                 self._connect()
             if self.upstream and (not self.upstream.connected or self.ble_waiting) and now >= self.connect_deadline:
@@ -1050,8 +1681,10 @@ class Bridge:
             if self.active_profile == "kickr6":
                 if self.control_ready:
                     self._translate(now)
-                if now - self.last_riding_data >= 1 and self.telemetry.updated is not None and now - self.telemetry.updated <= 5:
-                    self._notify(Z_ASYNC, riding_data(self.telemetry.power or 0, self.telemetry.cadence or 0))
+                _, watts = self.selected_power(now)
+                if now - self.last_riding_data >= 1 and watts is not None:
+                    cadence = self.telemetry.cadence if self.telemetry.cadence_updated is not None and now-self.telemetry.cadence_updated<=5 else 0
+                    self._notify(Z_ASYNC, riding_data(watts, cadence or 0))
                     self.last_riding_data = now
             for publisher in self.publishers:
                 error = publisher.tick(now)
@@ -1096,7 +1729,15 @@ class Bridge:
             self.close()
 
     def close(self):
+        self.shift_diagnostics.stop()
         self.stopping = True
+        self.discovery.close()
+        self.power_discovery.close()
+        self.controller_discovery.close()
+        self.play_proxy.close()
+        if self.power_meter:
+            self.power_meter.close()
+            self.power_meter = None
         self._unpublish()
         self.clients.clear()
         for ch in list(self.channels):

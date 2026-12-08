@@ -407,3 +407,61 @@ do not provide a cadence/speed/mass-based simulation model.
 The FTMS wire checks were compared with the Bluetooth SIG test suite's control
 procedures and simulation parameter definitions. These findings establish source
 and encoding defects, not the behavior of a trainer accepting those writes.
+
+
+## External Cycling Power input
+
+Read-only external meters use the Bluetooth SIG Cycling Power service 0x1818 and
+Cycling Power Measurement 0x2A63. Signed instantaneous watts follow the 16-bit flags
+field. Optional field lengths and crank-counter/event-time parsing follow the
+[GATT Specification Supplement, section 3.75](https://btprodspecificationrefs.blob.core.windows.net/gatt-specification-supplement/GATT_Specification_Supplement.pdf)
+(version date 2026-09-09). Feature 0x2A65 and Sensor Location 0x2A5D are optional
+metadata reads; this input path never sends a GATT write. Crank cadence, if present,
+is decoded for diagnostics, including 16-bit counter/time rollover; trainer
+cadence remains the forwarded cadence source.
+
+When meter power is active, trainer FTMS packets omit instantaneous/average power
+and energy. Actual meter notifications trigger FTMS packets with the selected
+instantaneous watts, using a recent trainer speed/cadence frame when available.
+Cycling Power notifications carry selected watts and only recent trainer wheel/
+crank revolution fields; unrelated trainer force/torque/balance/energy fields are
+not represented as meter data. Zwift's proprietary riding-data uses the same power
+selection. Trainer control and the external meter's read-only connection have
+independent state and reconnect loops.
+
+### Optional release-triggered repeat correction
+
+`repeat_undo_ms` defaults to 0; supported windows are 75, 100, 125, 150 and 200 ms. A published automatic press carries its event ID and generated flag. A mapped release inside the window requests undo of that ID. The bridge requires a known non-limit gear transition and matching Zwift ratio, with a 750 ms overall confirmation deadline. A newer press, cancellation, session reset or conflicting ratio invalidates the candidate. The worker rechecks the latest event ID, released paddles and both active Play links before sending one opposite 50 ms pulse. Its correction event follows the ordinary local-prediction/confirmation path and cannot request another undo. Physical input interrupts the synthetic pulse. Diagnostic recordings include `repeat-undo-request`, `repeat-undo-dispatched` and a `correction_of` marker on the outgoing correction.
+
+### Whole-press commitment replaces repeat undo
+
+The old per-repeat correction path is removed. `single_press_ms` selects Off or 500/600/700/750/800/900/1000 ms. Each intended local step has a stable side/gesture/step token. `preview` IPC events add local-only steps above the normal sent/confirmed ratio; `discard` removes all uncommitted repeats for a released short press. Crossing the whole-press boundary queues all repeats, and later repeats commit immediately. The first step is always committed immediately. Actual outgoing `press` IPC includes the token and transfers that step from the provisional overlay to ordinary prediction, preventing double application. A global queue enforces 50 ms pressed and 50 ms released minimum intervals across both sides, without catch-up bursts after scheduler stalls. Tokenized committed reversals reconcile replies in order. Unknown gear mapping follows normal authoritative-ratio behavior. Reset, disconnect and native chord entry clear pending queue/preview state; held paddles cannot retrigger until released. No opposite correction is sent to Zwift. The GUI trainer display uses requested local ratio while the second display uses returned ratios; response statistics still time actual outgoing pulses.
+
+## Observed Play haptics (firmware 1.3.1, 2026-11-19)
+
+Decrypted RX application commands captured during connection and shifting:
+
+| Event | Plaintext | Observations |
+| --- | --- | --- |
+| Connection confirmation | `1212080a06080210001848` | Once per side before shifts; user reports long buzz |
+| Successful shift | `12120c0a0a08021000220400646400` | 12 commands matching successful shifts, both sides |
+| Shift at lowest gear | `1212080a06080210001820` | Twice with gear remaining 1 |
+
+These are observed message distinctions, not a complete waveform specification.
+The custom waveform is nested field 4 bytes `00 64 64 00`; the connection
+command instead has pattern field 3 value 0x48. QZ's pattern-0x20 successful
+shift convention must not be assumed to describe current Zwift output: this
+capture used it at the gear limit.
+
+Optional local shift feedback emits a custom waveform when a local circumference
+change is queued. Since 2026-11-20 its samples are `0,127,127,127,127,0`: maximum
+documented amplitude and twice as many active samples as the captured
+`0,100,100,0`. Sample duration and perceived strength still require on-bike
+validation; this is not a calibrated duration or loudness setting. Tokens correlate provisional and
+committed shifts, avoiding a second local buzz when a preview commits.
+Only the exact same short waveform can be suppressed, and only against a
+recent committed outgoing shift whose local buzz was issued. Long connection
+feedback, limit feedback, unknown payloads and unmatched short feedback pass
+through. There is no protocol shift ID in the haptic command: matching uses
+per-side send order within two seconds. Local requests expire after 250 ms
+and never replay after a slow write/reconnection.

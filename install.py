@@ -74,7 +74,7 @@ def main(argv=None):
             raise ValueError("existing config must be a JSON object")
         if args.start and existing is None and not (args.trainer or args.ble_trainer):
             raise ValueError("--start requires an existing configuration or --trainer/--ble-trainer")
-        use_ble = args.ble or bool(args.ble_trainer) or bool(existing and existing.get("ble_address"))
+        use_ble = args.ble or bool(args.ble_trainer) or bool(existing and (existing.get("ble_address") or existing.get("backup_ble_address") or existing.get("power_meter_address")))
         prefix.mkdir(parents=True, exist_ok=True)
         env = prefix / "venv"
         if not (env / "bin/python").exists():

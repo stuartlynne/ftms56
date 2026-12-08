@@ -3,6 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ftms56 · Trainer bridge</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%23101720%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke-width%3D%226%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20stroke%3D%22%23edf1f6%22%20d%3D%22M28%2017H14L12%2031h9a8%208%200%200%201%200%2016h-9%22%2F%3E%3Cpath%20stroke%3D%22%2392caff%22%20d%3D%22M51%2017h-5c-8%200-10%208-10%2016v6a8%208%200%201%200%208-8h-8%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E">
 <style>
  :root{color-scheme:dark;font:16px system-ui;background:#101720;color:#edf1f6}
  body{max-width:1050px;margin:40px auto;padding:0 24px}h1{margin-bottom:6px}
@@ -17,6 +18,18 @@
  input[type=range]{width:100%;accent-color:#92caff;margin:16px 0;cursor:pointer}
  .slider-heading{display:flex;justify-content:space-between;align-items:center;gap:16px}
  a{color:#92caff}#connection{float:right}p{line-height:1.5}
+ button{font:inherit;padding:8px 14px;border:1px solid #7794b3;border-radius:6px;background:#243b53;color:#edf1f6;cursor:pointer}
+ .drivetrain-fields{display:flex;flex-wrap:wrap;align-items:end;gap:16px;margin:14px 0}.drivetrain-fields label{display:grid;gap:6px}.drivetrain-fields input{font:inherit;width:100px;padding:8px;border:1px solid #7794b3;border-radius:6px;background:#101720;color:#edf1f6}
+ .shift-displays{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:18px 0}
+ .shift-card{padding:18px;border:1px solid #7794b3;border-radius:10px;background:#101720}
+ .shift-number{font-size:clamp(36px,6vw,72px);font-weight:700;font-variant-numeric:tabular-nums}
+ .shift-arrow{display:inline-block;width:1em;font-size:56px;color:#92caff;visibility:hidden}
+ .shift-caption{font-size:13px;color:#a9b7c8}
+ .play-connections{margin:20px 0;padding:14px;border:1px solid #344155;border-radius:8px}
+ .play-connections summary{cursor:pointer;font-weight:600}
+ .play-connection-buttons{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+ button:disabled{opacity:.5;cursor:default}.trainer-option{display:flex;align-items:flex-start;gap:10px;margin:14px 0}
+ .trainer-option input{margin-top:5px}.trainer-option small{display:block;color:#a9b7c8;margin-top:3px}
 </style>
 <body>
 <span class="badge" id="connection">Connecting…</span>
@@ -24,14 +37,112 @@
 <p class="warning">Virtual shifting is experimental. Set the actual chainring/sprocket ratio before riding.</p>
 <div class="grid">
  <article><h2>Bridge → Wahoo KICKR5</h2><div class="value" id="wahoo-link">Checking…</div><p id="wahoo-address" class="muted">—</p></article>
- <article><h2>Zwift → KICKR5 emulation</h2><div class="value" id="kickr5-link">Checking…</div><p id="kickr5-detail" class="muted">—</p></article>
- <article><h2>Zwift → KICKR6 emulation</h2><div class="value" id="kickr6-link">Checking…</div><p id="kickr6-detail" class="muted">—</p></article>
+ <article><h2>Zwift → vKICKR5 emulation</h2><div class="value" id="kickr5-link">Checking…</div><p id="kickr5-detail" class="muted">—</p></article>
+ <article><h2>Zwift → vKICKR6 emulation</h2><div class="value" id="kickr6-link">Checking…</div><p id="kickr6-detail" class="muted">—</p></article>
 </div>
 <article>
- <div class="slider-heading"><label for="difficulty-slider">Trainer Difficulty</label><output id="difficulty-value" for="difficulty-slider">50%</output></div>
- <input id="difficulty-slider" type="range" min="0" max="100" step="1" value="50" disabled>
- <div class="muted" id="difficulty-help">Keep Trainer Difficulty in Zwift at 50%. This slider adjusts slope feel; power is always reported as measured.</div>
- <p class="muted" id="difficulty-state" role="status">Loading current setting…</p>
+ <h2>Trainer connection</h2>
+ <p class="muted">Choose the primary connection. When the other transport is discovered, it connects as a standby after verifying the trainer serial. DIRCON is the default primary.</p>
+ <div id="trainer-options">Loading trainer connections…</div>
+ <button type="button" id="scan-trainers">Find trainers</button>
+ <button type="button" id="select-trainer" disabled>Use selected connection</button>
+ <p class="muted" id="trainer-selection-state" role="status">—</p>
+ <p class="muted" id="trainer-scan-errors"></p>
+ <p class="muted" id="upstream-redundancy">Single trainer connection</p>
+</article>
+<article style="margin-top:16px">
+ <h2>Zwift Play controllers · experimental</h2>
+ <p class="warning" id="controller-ready">Proxy not available; discovery only. Steering/shifting swap is not active.</p>
+ <label><input id="swap-play" type="checkbox" disabled> Swap steering and shifting</label>
+ <label for="shift-repeat">Shift repeat <select id="shift-repeat" disabled>
+  <option value="0">Off (single shift)</option><option value="5">5/sec</option><option value="6">6/sec</option>
+  <option value="7">7/sec</option><option value="8">8/sec</option><option value="9">9/sec</option>
+ </select></label>
+ <label for="shift-repeat-delay">Extra delay before repeat <select id="shift-repeat-delay" disabled>
+  <option value="50">50 ms</option><option value="75">75 ms</option>
+  <option value="100" selected>100 ms</option><option value="125">125 ms</option>
+  <option value="250">250 ms</option><option value="375">375 ms</option><option value="425">425 ms</option>
+  <option value="500">500 ms</option><option value="750">750 ms</option>
+ </select></label>
+ <label for="max-auto-shifts">Max auto-shifts <select id="max-auto-shifts" disabled>
+  <option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5" selected>5</option>
+ </select></label>
+ <label><input id="fast-release" type="checkbox" disabled> Fast release</label>
+ <label for="single-press-window" title="Release before this time to keep only the first shift. Trainer repeats are provisional until the press is classified as a hold.">Single-press window <select id="single-press-window" disabled>
+  <option value="0">Off</option><option value="500">500 ms</option><option value="600">600 ms</option>
+  <option value="700">700 ms</option><option value="750">750 ms</option><option value="800">800 ms</option>
+  <option value="900">900 ms</option><option value="1000">1000 ms</option>
+ </select></label>
+ <span id="commit-queue" class="muted"></span>
+ <span id="fast-release-detail" class="muted"></span>
+ <label><input id="local-shifts" type="checkbox"> Apply Play shifts locally (experimental)</label>
+ <label><input id="local-shift-haptics" type="checkbox" disabled> Local shift buzz</label>
+ <form id="paddle-threshold-form" class="drivetrain-fields">
+  <label for="paddle-press">Paddle press threshold<input id="paddle-press" type="number" min="1" max="100" step="1" required disabled></label>
+  <label for="paddle-release">Paddle release threshold<input id="paddle-release" type="number" min="0" max="99" step="1" required disabled></label>
+  <button id="apply-paddle-thresholds" type="submit" disabled>Apply thresholds</button>
+ </form>
+ <p class="muted" id="paddle-threshold-state">Applies to both Plays. Release must be below press. Fast release overrides release with press minus one. Release both paddles before applying; changes last until the proxy restarts.</p>
+ <div class="shift-displays">
+  <div class="shift-card"><h2>Bridge → trainer · requested gear</h2><span id="sent-gear" class="shift-number">—</span> <span id="sent-arrow" class="shift-arrow">↑</span><div id="sent-ratio" class="shift-caption">Waiting for gear information</div></div>
+  <div class="shift-card"><h2>Zwift → bridge · ratio received</h2><span id="returned-gear" class="shift-number">—</span> <span id="returned-arrow" class="shift-arrow">↑</span><div id="returned-ratio" class="shift-caption">Waiting for Zwift</div></div>
+ </div>
+ <p id="shift-latency" class="muted">Waiting for matched shifts</p>
+ <button id="start-shift-test" type="button">Start button test</button>
+ <button id="stop-shift-test" type="button" disabled>Stop recording</button>
+ <p id="shift-test-state" class="muted">Not recording</p>
+ <p class="muted">Gear labels are inferred from ratios. Displays refresh about every 50 ms over the network; the right display measures returned commands, not Zwift screen rendering. Max auto-shifts includes the first shift and applies to 5–9/sec repeat mode. Off sends one short shift pulse per paddle press; two-paddle SRAM gestures retain native behavior.</p>
+ <p class="muted" id="shift-sync" role="status">Waiting for shift synchronization status</p>
+ <p class="muted">First shift is immediate. Extra delay applies only before the first repeat, in addition to one repeat interval (6/sec + 500 ms gives about 667 ms before repeating). Repeat applies while one mapped shift paddle is held. Off sends one shift per press, even when held. Release both paddles before changing the rate, delay or Fast release.</p>
+ <details class="play-connections">
+  <summary>Connection controls</summary>
+  <div class="play-connection-buttons">
+ <button id="scan-controllers" type="button">Find Play controllers</button>
+ <button id="start-play" type="button" disabled>Start virtual Plays</button>
+ <button id="stop-play" type="button" disabled>Stop proxy</button>
+ <button id="hardware-play" type="button" disabled>Enable physical Plays</button>
+ <button id="retry-play-left" type="button" disabled>Retry left pairing</button>
+ <button id="retry-play-right" type="button" disabled>Retry right pairing</button>
+  </div>
+ </details>
+ <p class="muted" id="controller-scan-state" role="status">No scan yet. Power on both controllers before scanning.</p>
+ <table><thead><tr><th>Physical controller</th><th>Address</th><th>Signal</th><th>Virtual connection</th></tr></thead>
+ <tbody id="controller-devices"><tr><td colspan="4">No scan results</td></tr></tbody></table>
+ <p class="muted">Discovery only listens for advertisements. Results are a scan snapshot, not live connection status.</p>
+ <p class="muted">Virtual Plays remain available independently. Enable physical Plays to keep both hardware links connected and reconnect after drops. No idle or sleep timers.</p>
+ <p class="muted" id="controller-errors"></p>
+ <p class="muted" id="play-scanner-state">Discovery worker not started</p>
+ <pre id="controller-live" class="muted">Proxy stopped</pre>
+</article>
+<article style="margin-top:16px">
+ <h2>Power source</h2>
+ <p class="muted">Choose trainer power or a BLE Cycling Power meter as primary. The configured meter and trainer stay connected as primary and standby. Cadence and resistance remain with the trainer.</p>
+ <div id="power-options">Loading power sources…</div>
+ <button id="scan-power" type="button">Find power meters</button>
+ <button id="select-power" type="button" disabled>Use selected power source</button>
+ <p id="power-selection-state" class="muted" role="status">Wake the power meter by turning the cranks before scanning.</p>
+ <p id="power-active" class="muted">Checking active power source…</p>
+ <p id="power-readings" class="muted">—</p>
+ <p id="power-errors" class="muted"></p>
+</article>
+<article style="margin-top:16px">
+ <h2>Physical drivetrain</h2>
+ <p class="muted">Enter the chainring and rear cog actually engaged on your bike. Update these if you shift the real cassette or fit a different cog.</p>
+ <form id="drivetrain-form">
+  <div class="drivetrain-fields">
+   <label for="chainring-teeth">Chainring (teeth)<input id="chainring-teeth" name="chainring_teeth" type="number" min="1" max="100" step="1" required disabled></label>
+   <label for="rear-cog-teeth">Rear cog (teeth)<input id="rear-cog-teeth" name="rear_cog_teeth" type="number" min="1" max="100" step="1" required disabled></label>
+   <button id="apply-drivetrain" type="submit" disabled>Apply gearing</button>
+  </div>
+ </form>
+ <p id="drivetrain-ratio" class="muted">Loading current gearing…</p>
+ <p id="drivetrain-state" class="muted" role="status">Changes apply live to virtual shifting.</p>
+</article>
+<article style="margin-top:16px">
+ <div class="slider-heading"><label for="scale-slider">Circumference scale</label><output id="scale-value" for="scale-slider">100%</output></div>
+ <input id="scale-slider" type="range" min="50" max="150" step="1" value="100" disabled>
+ <div class="muted" id="scale-help">100% uses the calibrated circumference. Lower values reduce effective gearing; higher values increase it. Zwift controls Trainer Difficulty.</div>
+ <p class="muted" id="scale-state" role="status">Loading current setting…</p>
 </article>
 <div class="grid">
  <article><h2>Active profile / mode</h2><div class="value" id="profile">—</div><p id="mode" class="muted">—</p></article>
@@ -46,13 +157,13 @@
  <article><h2>Measured power</h2><div class="value" id="power">—</div><p id="cadence" class="muted">—</p></article>
  <article><h2>Simulation grades</h2>
   <div class="grade-label">Zwift simulation input</div><div class="grade-value" id="input-grade">—</div>
-  <div class="grade-label">After GUI difficulty</div><div class="grade-value" id="effective-grade">—</div>
+  <div class="grade-label">Grade sent to trainer</div><div class="grade-value" id="effective-grade">—</div>
   <div class="grade-label" id="trainer-grade-label">KICKR5 equivalent grade</div><div class="grade-value" id="trainer-grade">—</div>
   <p id="grade-age" class="muted">Waiting for a trainer command</p>
   <p id="resistance" class="muted">—</p></article>
 </div>
 <p class="muted">Zwift simulation input already includes Zwift’s difficulty adjustment and can differ from its displayed road grade.
- After GUI difficulty shows the adjusted slope. The KICKR5 grade is the last SIM command accepted by the trainer.
+ Grade sent to trainer includes any legacy slope adjustment configured in the bridge. The KICKR5 grade is the last SIM command accepted by the trainer.
  In circumference mode, gearing is applied through circumference changes. In grade mode, gearing is converted to an equivalent grade.</p>
 <p class="muted" id="details">Waiting for status…</p>
 <p class="warning" id="notice"></p>
@@ -63,21 +174,272 @@
 <script>
  const set=(id,value)=>document.getElementById(id).textContent=value;
  const n=(x,d=0)=>x==null?'—':Number(x).toFixed(d);
- const slider=document.getElementById('difficulty-slider');
- let editingDifficulty=false, savingDifficulty=false, haveStatus=false;
- slider.addEventListener('input',()=>{editingDifficulty=true;set('difficulty-value',slider.value+'%')});
- slider.addEventListener('change',async()=>{
-  savingDifficulty=true;slider.disabled=true;
-  set('difficulty-state','Applying…');
+ const slider=document.getElementById('scale-slider');
+ const scanButton=document.getElementById('scan-trainers'), selectButton=document.getElementById('select-trainer');
+ let selectedTrainer=null, editedTrainer=false, selectionBusy=false, automaticScanAttempted=false;
+ let trainerSelection=null, trainerClients=0;
+ let trainerError=null, trainerRenderKey='';
+ async function trainerRequest(path,payload){
+  const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(payload),signal:AbortSignal.timeout(5000)});
+  const result=await response.json();if(!response.ok)throw new Error(result.error||'Request failed');
+  return result;
+ }
+ function renderTrainers(selection,clients){
+  trainerSelection=selection;trainerClients=clients;
+  if(!editedTrainer)selectedTrainer=selection.default_id;
+  if(!selection.devices.some(d=>d.id===selectedTrainer))selectedTrainer=null;
+  const options=document.getElementById('trainer-options');
+  const renderKey=JSON.stringify([selection.devices,selection.current_id,selection.backup_id,selectedTrainer,selectionBusy,selection.switching,clients]);
+  if(renderKey!==trainerRenderKey){trainerRenderKey=renderKey;options.replaceChildren();
+  for(const d of selection.devices){
+   const label=document.createElement('label');label.className='trainer-option';
+   const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=d.id===selectedTrainer;
+   checkbox.disabled=selectionBusy||selection.switching||clients>0;
+   checkbox.addEventListener('change',()=>{trainerError=null;editedTrainer=true;selectedTrainer=checkbox.checked?d.id:null;renderTrainers(trainerSelection,trainerClients)});
+   const text=document.createElement('span');
+   text.textContent=(d.transport==='tcp'?'DIRCON':'BLE')+' — '+d.name+(d.id===selection.current_id?' (primary)':d.id===selection.backup_id?' (standby)':'');
+   const address=document.createElement('small');address.textContent=d.address+(d.port?':'+d.port:'')+
+      (d.adapter?' · '+d.adapter:'')+(d.rssi!=null?' · '+d.rssi+' dBm':'')+(d.available?'':' · configured; not seen in last scan');
+   text.append(address);label.append(checkbox,text);options.append(label);
+  }}
+  scanButton.disabled=selectionBusy||selection.scanning||selection.switching||clients>0;
+  const selectedDevice=selection.devices.find(d=>d.id===selectedTrainer);
+  selectButton.disabled=selectionBusy||!selection.can_switch||!selectedDevice||
+     (selectedTrainer===selection.current_id&&selection.preference===selectedDevice.transport);
+  if(!selectionBusy)set('trainer-selection-state',trainerError||(selection.switching?'Changing connection; waiting for trainer…':
+    clients>0?'Disconnect Zwift before scanning or changing connection.':
+    selection.scanning?'Scanning DIRCON and BLE…':
+    !selection.scanned?'Find trainers to see available DIRCON and BLE connections.':
+    selection.persistent?'Applying a connection saves it to your configuration.':'Selection applies to this run; use a JSON configuration to save it.'));
+  set('trainer-scan-errors',selection.errors.join(' · '));
+ }
+ async function scanTrainers(){
+  trainerError=null;selectionBusy=true;scanButton.disabled=selectButton.disabled=true;
+  set('trainer-selection-state','Starting discovery…');
+  try{await trainerRequest('/api/trainers/scan',{});}
+  catch(e){trainerError=String(e);set('trainer-selection-state',trainerError);}
+  finally{selectionBusy=false;}
+ }
+ scanButton.addEventListener('click',scanTrainers);
+ selectButton.addEventListener('click',async()=>{
+  trainerError=null;selectionBusy=true;scanButton.disabled=selectButton.disabled=true;
+  set('trainer-selection-state','Applying connection…');
+  try{await trainerRequest('/api/trainers/select',{id:selectedTrainer});editedTrainer=true;}
+  catch(e){trainerError=String(e);set('trainer-selection-state',trainerError);}
+  finally{selectionBusy=false;}
+ });
+ const powerScanButton=document.getElementById('scan-power'), powerSelectButton=document.getElementById('select-power');
+ let selectedPower=null, editingPower=false, powerBusy=false, powerState=null, powerClients=0, powerRenderKey=null, powerScanRequested=false;
+ function renderPower(p,clients){
+  powerState=p;powerClients=clients;
+  if(!editingPower)selectedPower=p.primary_id;
+  if(!p.devices.some(d=>d.id===selectedPower))selectedPower=p.primary_id;
+  const key=JSON.stringify([p.devices,p.primary_id,p.standby_id,selectedPower,powerBusy]);
+  if(key!==powerRenderKey){powerRenderKey=key;
+   const options=document.getElementById('power-options');options.replaceChildren();
+   for(const d of p.devices){
+    const label=document.createElement('label');label.className='trainer-option';
+    const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=d.id===selectedPower;checkbox.disabled=powerBusy;
+    checkbox.addEventListener('change',()=>{editingPower=true;selectedPower=checkbox.checked?d.id:null;renderPower(powerState,powerClients)});
+    const text=document.createElement('span');text.textContent=d.name+(d.id===p.primary_id?' (primary)':d.id===p.standby_id?' (standby)':'');
+    if(d.address){const address=document.createElement('small');address.textContent=d.address+' · '+d.adapter+(d.rssi==null?'':' · '+d.rssi+' dBm');text.append(address);}
+    label.append(checkbox,text);options.append(label);
+   }
+  }
+  if(powerScanRequested&&!p.scanning&&p.scanned){
+   powerScanRequested=false;
+   const count=p.devices.filter(d=>d.transport==='ble'&&d.available).length;
+   set('power-selection-state',count?'Found '+count+' BLE power source(s). Select a primary and apply.':'No BLE power meters found. Wake the meter, move into range and scan again.');
+  }
+  powerScanButton.disabled=powerBusy||p.scanning||clients>0;
+  powerSelectButton.disabled=powerBusy||!selectedPower||selectedPower===p.primary_id;
+  const source=p.devices.find(d=>d.id===p.active_id);
+  set('power-active','Active: '+(source?source.name:'No fresh power')+(p.fallback?' · STANDBY IN USE':''));
+  const reading=(name,r)=>name+': '+n(r.power)+' W · '+(r.age_s==null?'no samples':n(r.age_s,1)+' s old')+
+    (r.hz==null?'':' · '+n(r.hz,1)+' samples/s');
+  set('power-readings',reading('Trainer',p.trainer)+(p.meter?' | '+reading('Meter',p.meter)+(p.meter.connected?' · Connected':' · Reconnecting'):''));
+  set('power-errors',[...p.errors,...(p.meter&&p.meter.error?[p.meter.error]:[])].join(' · '));
+ }
+ powerScanButton.addEventListener('click',async()=>{
+  powerBusy=true;renderPower(powerState,powerClients);set('power-selection-state','Scanning for Cycling Power meters…');
+  try{await trainerRequest('/api/power/scan',{});powerScanRequested=true;set('power-selection-state','Scan started. Turn the cranks to wake the meter; results will appear here.');}
+  catch(e){set('power-selection-state','Could not scan: '+String(e));}
+  finally{powerBusy=false;}
+ });
+ powerSelectButton.addEventListener('click',async()=>{
+  powerBusy=true;renderPower(powerState,powerClients);set('power-selection-state','Applying power source…');
   try{
-   const response=await fetch('/api/difficulty',{method:'POST',headers:{'Content-Type':'application/json'},
+   const p=await trainerRequest('/api/power/select',{id:selectedPower});editingPower=false;renderPower(p,powerClients);
+   set('power-selection-state',p.persistent?'Primary power source saved. The other configured source remains on standby.':'Power source selected for this run.');
+  }catch(e){set('power-selection-state','Could not select power source: '+String(e));}
+  finally{powerBusy=false;}
+ });
+ const ringInput=document.getElementById('chainring-teeth'), cogInput=document.getElementById('rear-cog-teeth');
+ const gearingButton=document.getElementById('apply-drivetrain');
+ let editingGearing=false, savingGearing=false;
+ for(const input of [ringInput,cogInput])input.addEventListener('input',()=>{editingGearing=true});
+ document.getElementById('drivetrain-form').addEventListener('submit',async event=>{
+  event.preventDefault();savingGearing=true;gearingButton.disabled=true;
+  set('drivetrain-state','Applying gearing…');
+  try{
+   const result=await trainerRequest('/api/drivetrain',{chainring_teeth:Number(ringInput.value),rear_cog_teeth:Number(cogInput.value)});
+   ringInput.value=result.chainring_teeth;cogInput.value=result.rear_cog_teeth;editingGearing=false;
+   set('drivetrain-state',result.persistent?'Applied and saved to configuration.':'Applied for this run; use a JSON configuration to save it.');
+  }catch(e){set('drivetrain-state','Could not apply gearing: '+String(e))}
+  finally{savingGearing=false;gearingButton.disabled=!haveStatus}
+ });
+ let editingScale=false, savingScale=false, haveStatus=false, circumferenceEnabled=false;
+ slider.addEventListener('input',()=>{editingScale=true;set('scale-value',slider.value+'%')});
+ slider.addEventListener('change',async()=>{
+  savingScale=true;slider.disabled=true;
+  set('scale-state','Applying…');
+  try{
+   const response=await fetch('/api/circumference-scale',{method:'POST',headers:{'Content-Type':'application/json'},
      body:JSON.stringify({percent:Number(slider.value)}),signal:AbortSignal.timeout(4000)});
    const result=await response.json();if(!response.ok)throw new Error(result.error||'Update failed');
-   slider.value=result.percent;set('difficulty-value',n(result.percent)+'%');
-   set('difficulty-state','Applied. Live for the KICKR6 profile; resets to the configured value when the service restarts.');
-  }catch(e){set('difficulty-state','Could not apply setting: '+String(e))}
-  finally{editingDifficulty=false;savingDifficulty=false;slider.disabled=!haveStatus}
+   slider.value=result.percent;set('scale-value',n(result.percent)+'%');
+   set('scale-state','Applied. Resets to 100% when the service restarts.');
+  }catch(e){set('scale-state','Could not apply setting: '+String(e))}
+  finally{editingScale=false;savingScale=false;slider.disabled=!haveStatus||!circumferenceEnabled}
  });
+ const controllerScan=document.getElementById('scan-controllers');
+ let controllerScanBusy=false;
+ let playControlBusy=false, hardwareEnabled=false;
+ for(const [id,action] of [['start-play','start'],['stop-play','stop'],['retry-play-left','retry-left'],['retry-play-right','retry-right']]){
+  document.getElementById(id).addEventListener('click',()=>playCommand({action}));
+ }
+ document.getElementById('hardware-play').addEventListener('click',()=>playCommand({action:'hardware',enabled:!hardwareEnabled}));
+ document.getElementById('swap-play').addEventListener('change',e=>playCommand({action:'swap',enabled:e.target.checked}));
+ document.getElementById('max-auto-shifts').addEventListener('change',e=>playCommand({action:'max-auto-shifts',count:Number(e.target.value)}));
+ document.getElementById('start-shift-test').addEventListener('click',()=>playCommand({action:'test-start'}));
+ document.getElementById('stop-shift-test').addEventListener('click',()=>playCommand({action:'test-stop'}));
+ document.getElementById('fast-release').addEventListener('change',e=>playCommand({action:'fast-release',enabled:e.target.checked}));
+ document.getElementById('local-shift-haptics').addEventListener('change',e=>playCommand({action:'local-shift-haptics',enabled:e.target.checked}));
+ document.getElementById('local-shifts').addEventListener('change',e=>playCommand({action:'prediction',enabled:e.target.checked}));
+ document.getElementById('shift-repeat-delay').addEventListener('change',e=>playCommand({action:'repeat-delay',delay_ms:Number(e.target.value)}));
+ document.getElementById('single-press-window').addEventListener('change',e=>playCommand({action:'single-press-window',window_ms:Number(e.target.value)}));
+ document.getElementById('shift-repeat').addEventListener('change',e=>playCommand({action:'repeat',rate:Number(e.target.value)}));
+ const paddlePress=document.getElementById('paddle-press'),paddleRelease=document.getElementById('paddle-release');
+ let editingThresholds=false,pendingThresholds=null;
+ for(const input of [paddlePress,paddleRelease])input.addEventListener('input',()=>{editingThresholds=true;pendingThresholds=null;});
+ document.getElementById('paddle-threshold-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const press=Number(paddlePress.value),release=Number(paddleRelease.value);
+  if(!Number.isInteger(press)||!Number.isInteger(release)||press<1||press>100||release<0||release>=press){
+   set('paddle-threshold-state','Use whole numbers: press 1–100, release 0 to press minus 1.');return;
+  }
+  editingThresholds=true;
+  if(await playCommand({action:'thresholds',press,release})){
+   pendingThresholds={press,release,at:Date.now()};set('paddle-threshold-state','Waiting for both Plays to apply thresholds…');
+  }
+ });
+ async function playCommand(command){
+  playControlBusy=true;
+  for(const id of ['start-play','stop-play','hardware-play','retry-play-left','retry-play-right','swap-play','shift-repeat','shift-repeat-delay','single-press-window','fast-release','max-auto-shifts','local-shifts','local-shift-haptics','paddle-press','paddle-release','apply-paddle-thresholds'])document.getElementById(id).disabled=true;
+  try{await trainerRequest('/api/controllers/control',command);set('controller-errors','');return true;}
+  catch(e){set('controller-errors',String(e));return false;}
+  finally{playControlBusy=false;}
+ }
+
+ controllerScan.addEventListener('click',async()=>{
+  controllerScanBusy=true;controllerScan.disabled=true;
+  try{await trainerRequest('/api/controllers/scan',{});set('controller-errors','');}
+  catch(e){set('controller-errors',String(e));}
+  finally{controllerScanBusy=false;}
+ });
+ function playButtons(b,shiftField=6){
+  if(!b)return 'waiting for button input';
+  if(b.decode_error)return b.decode_error;
+  const steer=b['8']==null?null:(b['8']>>>1)^-(b['8']&1);
+  return 'Shift '+(b[shiftField]==null?'unknown':b[shiftField]===0?'pressed':'released')+
+    ' · Steering '+(steer==null?'unknown':steer===0?'neutral':(steer<0?'left ':'right ')+Math.abs(steer))+
+    ' · Brake '+(b['9']==null?'unknown':b['9']);
+ }
+ function renderControllers(c,clients){
+  if(!c){controllerScan.disabled=true;return;}
+  controllerScan.disabled=controllerScanBusy||c.scanning||c.enabled||clients>0;
+  set('controller-ready',c.state+' · '+((c.ready_sides||[]).length+' virtual session(s) established')+
+    ' · Steering/shifting swap '+(c.swap_active?'on':'off'));
+  const scanner=c.scanner;
+  set('play-scanner-state',scanner?'Discovery: '+(scanner.active?'scanning':'starting/retrying')+
+    ' · Process '+(scanner.pid??'—')+' · Scan cycles '+scanner.cycles+
+    ' · Advertisements '+scanner.advertisements+' · Play reports '+scanner.received+
+    ' · Restarts '+scanner.restarts+(scanner.error?' · '+scanner.error:''):'Discovery worker not started');
+  const prediction=c.prediction||{}, counts=prediction.counters||{};
+  const local=document.getElementById('local-shifts');local.disabled=playControlBusy;
+  if(!playControlBusy)local.checked=Boolean(prediction.enabled);
+  const buzz=document.getElementById('local-shift-haptics');buzz.disabled=playControlBusy||!c.enabled;
+  if(!playControlBusy)buzz.checked=Boolean(c.local_shift_haptics);
+  set('shift-sync',(prediction.state||'Waiting for Zwift ratio')+
+    ' · Zwift ratio '+n(prediction.authoritative_ratio,4)+' · Local target '+n(prediction.applied_ratio,4)+
+    ' · Pending '+(prediction.pending||0)+' · Forwarded/predicted/confirmed '+
+    (counts.forwarded||0)+'/'+(counts.predicted||0)+'/'+(counts.confirmed||0)+
+    ' · Corrections '+(counts.corrections||0)+' · Timeouts '+(counts.timeouts||0)+
+    ' · Trainer queued/acknowledged '+(counts.trainer_queued||0)+'/'+(counts.trainer_acked||0)+
+    ' · Last trainer ack '+n(prediction.last_trainer_ack_ms,1)+' ms'+
+    ' · Last Zwift confirmation '+n(prediction.last_confirmation_ms,1)+' ms');
+  const sides=Object.values(c.sides||{}), connected=sides.some(s=>s.virtual_connected);
+  document.getElementById('start-play').disabled=playControlBusy||!c.configured||c.enabled;
+  document.getElementById('stop-play').disabled=playControlBusy||!c.enabled;
+  hardwareEnabled=Boolean(c.hardware_enabled);
+  document.getElementById('hardware-play').disabled=playControlBusy||!c.enabled;
+  set('hardware-play',hardwareEnabled?'Disable physical Plays':'Enable physical Plays');
+  for(const side of ['left','right'])document.getElementById('retry-play-'+side).disabled=playControlBusy||!c.enabled||Boolean(c.sides?.[side]?.handshake&&c.sides?.[side]?.subscribed&&c.sides?.[side]?.virtual_connected);
+  const swap=document.getElementById('swap-play');swap.disabled=playControlBusy||!c.enabled||connected;
+  if(!playControlBusy)swap.checked=c.swap_active;
+  const repeat=document.getElementById('shift-repeat');repeat.disabled=playControlBusy||!c.enabled||!c.swap_active;
+  if(!playControlBusy)repeat.value=String(c.repeat_rate||0);
+  const delay=document.getElementById('shift-repeat-delay');delay.disabled=repeat.disabled||!c.repeat_rate;
+  if(!playControlBusy)delay.value=String(c.repeat_delay_ms??100);
+  const cap=document.getElementById('max-auto-shifts');cap.disabled=delay.disabled;
+  const undo=document.getElementById('single-press-window');undo.disabled=delay.disabled;
+  if(!playControlBusy)undo.value=String(c.single_press_ms??0);
+  set('commit-queue',c.single_press_ms?'Queued for Zwift: '+(c.queued_shifts??0):'');
+  if(!playControlBusy)cap.value=String(c.max_auto_shifts??5);
+  const fast=document.getElementById('fast-release');fast.disabled=repeat.disabled;
+  if(!playControlBusy)fast.checked=Boolean(c.fast_release);
+  const thresholds=sides.find(s=>s.press_threshold!=null);
+  paddlePress.disabled=repeat.disabled;paddleRelease.disabled=repeat.disabled||Boolean(c.fast_release);
+  document.getElementById('apply-paddle-thresholds').disabled=repeat.disabled||!thresholds;
+  if(pendingThresholds && sides.length===2 && sides.every(s=>s.press_threshold===pendingThresholds.press&&s.configured_release_threshold===pendingThresholds.release)){
+   pendingThresholds=null;editingThresholds=false;
+   set('paddle-threshold-state','Applied to both Plays. Fast release overrides the configured release threshold when enabled. Settings last until proxy restart.');
+  }else if(pendingThresholds&&(c.error||Date.now()-pendingThresholds.at>5000)){
+   pendingThresholds=null;set('paddle-threshold-state',c.error||'Threshold change not confirmed; release both paddles and try again.');
+  }
+  if(thresholds&&!editingThresholds&&!playControlBusy){paddlePress.value=thresholds.press_threshold;paddleRelease.value=thresholds.configured_release_threshold??thresholds.release_threshold;}
+  set('fast-release-detail',thresholds?'Press ≥ '+thresholds.press_threshold+' · Release ≤ '+thresholds.release_threshold:'Release sooner as the paddle returns');
+  set('controller-live',sides.length?sides.map(s=>s.side.toUpperCase()+': '+s.state+
+    '\n  Virtual state: '+(s.virtual_state||'unknown')+' · '+n(s.virtual_state_age_s,1)+' s'+
+    '\n  Physical state: '+(s.hardware_state||'disabled')+' · '+n(s.hardware_state_age_s,1)+' s'+
+    '\n  Physical: '+(s.physical_connected?'connected':'disconnected')+' · Physical handshake: '+(s.physical_handshake?'established':'waiting')+' · Virtual: '+(s.virtual_connected?'connected':'disconnected')+
+    ' · Handshake: '+(s.handshake?'established':'waiting')+' · Subscribed: '+(s.subscribed?'yes':'no')+
+    '\n  Battery: '+n(s.battery)+'% · Adapter: '+s.adapter_address+
+    ' · Signal: '+n(s.rssi)+' dBm · Buttons: '+(s.buttons_available?'available':'no physical input')+
+    '\n  Packets physical/host/buttons: '+s.counters.physical_packets+'/'+s.counters.host_packets+'/'+s.counters.button_packets+
+    '\n  Physical input: '+playButtons(s.last_buttons,s.shift_field)+
+    '\n  Mapped controls: '+playButtons(s.mapped_buttons,s.shift_field)+(s.button_age_s==null?'':' · '+n(s.button_age_s,1)+' s ago')+
+    (s.error?'\n  Error: '+s.error:'')+
+    (s.events?.length?'\n  Recent: '+s.events.slice(-5).map(e=>e.time+' '+e.message).join('\n          '):'')).join('\n\n'):
+    c.configured?'Proxy stopped. Start the virtual devices; enable physical connections separately.':'Play proxy configuration has not been set.');
+  if(c.error)set('controller-errors',c.error);
+  else if(c.scanner_error)set('controller-errors','Physical scan: '+c.scanner_error);
+  set('controller-scan-state',c.scanning?'Scanning…':clients>0?'Disconnect Zwift before scanning.':
+    c.scanned?'Last scan '+n(c.scan_age_s)+' seconds ago. '+c.devices.length+' controller(s) seen.':
+    'No scan yet. Power on both controllers before scanning.');
+  const body=document.getElementById('controller-devices');body.replaceChildren();
+  for(const d of c.devices){
+   const row=document.createElement('tr');
+   for(const value of [d.kind==='play-left'?'Left Play':d.kind==='play-right'?'Right Play':'Linked Play',
+     d.address,n(d.rssi)+' dBm',(c.sides&&c.sides[d.kind==='play-left'?'left':'right']?.virtual_connected)?'Connected':'Disconnected']){
+    const cell=document.createElement('td');cell.textContent=value;row.append(cell);
+   }body.append(row);
+  }
+  if(!c.devices.length){const row=document.createElement('tr'),cell=document.createElement('td');
+   cell.colSpan=4;cell.textContent=c.scanned?'No advertising Play controllers found.':'No scan results';row.append(cell);body.append(row);}
+  if(c.errors.length)set('controller-errors',c.errors.join(' · '));
+ }
  let busy=false;
  async function update(){
   if(busy)return;busy=true;
@@ -85,13 +447,31 @@
    const response=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(4000)});
    if(!response.ok)throw new Error('HTTP '+response.status);
    const s=await response.json(), t=s.telemetry;
+   renderControllers(s.controllers,s.clients);
    haveStatus=true;
-   if(!editingDifficulty&&!savingDifficulty){slider.value=s.difficulty.percent;set('difficulty-value',n(s.difficulty.percent)+'%')}
-   if(!savingDifficulty)slider.disabled=false;
-   set('difficulty-help','Keep Trainer Difficulty in Zwift at '+n(s.difficulty.zwift_baseline_percent)+
-       '%. This slider adjusts slope feel; power is always reported as measured.');
-   if(document.getElementById('difficulty-state').textContent==='Loading current setting…')
-    set('difficulty-state','Live for the KICKR6 profile. KICKR5 pass-through and ERG targets are unchanged.');
+   renderPower(s.power_sources,s.clients);
+   if(!editingGearing&&!savingGearing){ringInput.value=s.drivetrain.chainring_teeth??'';cogInput.value=s.drivetrain.rear_cog_teeth??'';}
+   ringInput.disabled=cogInput.disabled=savingGearing||s.trainer_selection.switching;
+   gearingButton.disabled=savingGearing||s.trainer_selection.switching;
+   set('drivetrain-ratio','Physical ratio '+n(s.drivetrain.ratio,4)+
+       (s.drivetrain.chainring_teeth==null?' · Enter tooth counts to update calibration.':' · '+s.drivetrain.chainring_teeth+'/'+s.drivetrain.rear_cog_teeth));
+   renderTrainers(s.trainer_selection,s.clients);
+   if(s.redundancy){
+    const r=s.redundancy, name=x=>x==='tcp'?'DIRCON':x==='ble'?'BLE':'None';
+    const rates=Object.entries(r.links).map(([key,l])=>name(key)+': '+
+      (l.connected?'Connected':'Reconnecting')+' · Indoor Bike Data '+n(l.bike_hz,1)+' Hz'+
+      ' · Cycling Power '+n(l.power_hz,1)+' Hz'+(l.age_s==null?'':' · last data '+n(l.age_s,1)+' s ago')+
+      (l.error?' · '+l.error:''));
+    set('upstream-redundancy','Primary: '+name(r.primary)+' · Telemetry: '+name(r.telemetry_source)+
+      ' · Control: '+name(r.control_source)+' · '+rates.join(' | '));
+   }else set('upstream-redundancy',s.trainer_selection.backup_id?'Connecting primary and standby…':'Single trainer connection; find trainers to locate a standby.');
+   if(!automaticScanAttempted&&!s.clients&&!s.trainer_selection.backup_id){automaticScanAttempted=true;if(!s.trainer_selection.scanned&&!s.trainer_selection.scanning)scanTrainers();}
+   if(!editingScale&&!savingScale){slider.value=s.shifting.scale_percent;set('scale-value',n(s.shifting.scale_percent)+'%')}
+   circumferenceEnabled=s.shifting.method==='circumference';
+   if(!savingScale)slider.disabled=!circumferenceEnabled;
+   set('scale-help','100% uses the calibrated circumference. Lower values reduce effective gearing; higher values increase it. Zwift controls Trainer Difficulty.');
+   if(document.getElementById('scale-state').textContent==='Loading current setting…')
+    set('scale-state','Live in circumference mode. Resets to 100% on service restart; pass-through and ERG are unchanged.');
    set('wahoo-link',s.links.wahoo.state);set('wahoo-address',s.links.wahoo.address);
    for(const profile of ['kickr5','kickr6']){
     const link=s.links[profile];
@@ -133,10 +513,38 @@
    for(const row of rows){const tr=document.createElement('tr');for(const x of row){const td=document.createElement('td');td.textContent=x;tr.append(td)}body.append(tr)}
    set('events',s.events.slice().reverse().map(e=>e.time+' '+e.level+' '+e.message).join('\n')||'No events');
   }catch(e){set('connection','Status connection lost');set('notice',String(e));
-   haveStatus=false;slider.disabled=true;
+   haveStatus=false;powerScanButton.disabled=powerSelectButton.disabled=true;slider.disabled=true;ringInput.disabled=cogInput.disabled=gearingButton.disabled=true;
+   scanButton.disabled=selectButton.disabled=true;
    for(const id of ['wahoo-link','kickr5-link','kickr6-link'])set(id,'Status unavailable');}
   finally{busy=false}
  }
- update();setInterval(update,1000);
+ const displayIds={}, arrowTimers={};let shiftBusy=false;
+ function shiftDisplay(prefix,event,now){
+  if(!event){set(prefix+'-gear','—');set(prefix+'-ratio','Waiting for gear information');document.getElementById(prefix+'-arrow').style.visibility='hidden';delete displayIds[prefix];return;}
+  set(prefix+'-gear',event.gear??'?');
+  set(prefix+'-ratio','Ratio '+n(event.ratio,4)+' · Inferred gear · Event '+event.id);
+  if(displayIds[prefix]===event.id)return;
+  displayIds[prefix]=event.id;clearTimeout(arrowTimers[prefix]);
+  const arrow=document.getElementById(prefix+'-arrow'),remaining=500-(now-event.time)*1000;
+  arrow.textContent=event.direction>0?'↑':'↓';
+  arrow.style.visibility=event.direction&&remaining>0?'visible':'hidden';
+  if(remaining>0)arrowTimers[prefix]=setTimeout(()=>{arrow.style.visibility='hidden'},remaining);
+ }
+ async function updateShifts(){
+  if(shiftBusy)return;shiftBusy=true;
+  try{
+   const response=await fetch('/api/shift-status',{cache:'no-store',signal:AbortSignal.timeout(2000)});
+   if(!response.ok)throw new Error('Shift status unavailable');
+   const d=await response.json(),s=d.statistics;
+   shiftDisplay('sent',d.local??d.sent,d.now);shiftDisplay('returned',d.returned,d.now);
+   set('shift-latency','Matched returns: '+s.count+' · Mean '+n(s.mean_ms,1)+' ms · Std dev '+n(s.stddev_ms,1)+' ms · Last '+n(s.last_ms,1)+' ms · Pending '+d.pending+
+     ' · Excluded: coalesced '+s.excluded.coalesced+', unmatched '+s.excluded.unmatched+', ambiguous '+s.excluded.ambiguous+', expired '+s.excluded.expired);
+   document.getElementById('start-shift-test').disabled=playControlBusy||d.recording;
+   document.getElementById('stop-shift-test').disabled=playControlBusy||!d.recording;
+   set('shift-test-state',d.error?'Recording error: '+d.error:(d.recording?'Recording: ':'Last recording: ')+(d.path||'none'));
+  }catch(e){set('shift-latency','Shift display connection lost: '+String(e));}
+  finally{shiftBusy=false;}
+ }
+ update();setInterval(update,1000);updateShifts();setInterval(updateShifts,50);
 </script>
 </body></html>
