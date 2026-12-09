@@ -34,8 +34,16 @@ ALLOWED_SERVICES={SERVICE,str(UUID(bytes=bluetooth_uuid(0x180a))),str(UUID(bytes
 
 def configuration(path):
     data=json.loads(Path(path).read_text())
-    if not isinstance(data,dict) or set(data)-{'central_adapter','left','right','lease_seconds','grace_seconds','hardware_enabled','swap','shift_field','threshold','release_threshold','repeat_rate','repeat_delay_ms','fast_release','max_auto_shifts','repeat_undo_ms','single_press_ms','local_shift_haptics'}:
+    if not isinstance(data,dict) or set(data)-{'central_adapter','left','right','lease_seconds','grace_seconds','hardware_enabled','swap','shift_field','threshold','release_threshold','repeat_rate','repeat_delay_ms','fast_release','max_auto_shifts','repeat_undo_ms','single_press_ms','local_shift_haptics','virtual_transport','dircon_bind','dircon_left_port','dircon_right_port'}:
         raise ValueError('Unknown Play proxy configuration fields')
+    transport=data.setdefault('virtual_transport','ble')
+    if transport not in ('ble','dircon'):
+        raise ValueError('virtual_transport must be ble or dircon')
+    import ipaddress
+    ipaddress.IPv4Address(data.setdefault('dircon_bind','0.0.0.0'))
+    ports=[data.setdefault('dircon_left_port',36873),data.setdefault('dircon_right_port',36874)]
+    if any(type(port) is not int or not 1<=port<=65535 for port in ports) or ports[0]==ports[1]:
+        raise ValueError('Play DIRCON ports must be distinct integers within 1..65535')
     for side in ('left','right'):
         row=data[side]
         if set(row)!={'physical','adapter'}:
@@ -47,7 +55,7 @@ def configuration(path):
         raise ValueError('Left and right physical addresses must differ')
     if type(data.setdefault('hardware_enabled',False)) is not bool:
         raise ValueError('hardware_enabled must be boolean')
-    if data['left']['adapter'].upper()==data['right']['adapter'].upper():
+    if transport=='ble' and data['left']['adapter'].upper()==data['right']['adapter'].upper():
         raise ValueError('Virtual left and right require distinct adapter addresses')
     if type(data.setdefault('swap',False)) is not bool:
         raise ValueError('swap must be boolean')
@@ -122,6 +130,8 @@ class Side:
 
     def status(self):
         return dict(side=self.name,state=self.virtual_state.state.value,
+                    virtual_transport=self.worker.config.get('virtual_transport','ble'),
+                    dircon=self.application.status() if self.application and hasattr(self.application,'status') else None,
                     virtual_state=self.virtual_state.state.value,
                     virtual_state_age_s=round(time.monotonic()-self.virtual_state.since,1),
                     hardware_state=self.hardware_state.state.value,
@@ -366,8 +376,12 @@ class Side:
             while not self.worker.stop.is_set():
                 try:
                     self.virtual_fault.clear()
-                    self.adapter=await self.worker.resolve_virtual(self.name)
-                    self.application=await GattApplication.create(self)
+                    if self.worker.config.get('virtual_transport','ble')=='dircon':
+                        from .play_dircon import DirconApplication
+                        self.application=await DirconApplication.create(self)
+                    else:
+                        self.adapter=await self.worker.resolve_virtual(self.name)
+                        self.application=await GattApplication.create(self)
                     await self.application.advertise()
                     self.set_virtual('advertise');self.virtual_error=None
                     while not self.worker.stop.is_set() and not self.virtual_fault.is_set():
@@ -407,7 +421,7 @@ class Side:
         elif self.host_device==device:
             self.reset_repeat()
             self.host_device=None;self.virtual_connected=False;self.virtual_crypto=None
-            self.set_virtual('disconnect');self.event('Zwift BLE connection closed; physical link unchanged')
+            self.set_virtual('disconnect');self.event('Zwift connection closed; physical link unchanged')
             self.refresh_requested.set()
             if self.application:
                 for uuid,char in self.application.chars.items():
@@ -688,7 +702,7 @@ class Worker:
         inventory=await discover_adapters();token=self.config['central_adapter']
         rows=[a for a in inventory['adapters'] if token.upper()==a['address'] or token==a['adapter']]
         if len(rows)!=1 or not rows[0]['powered']:raise ValueError('Physical BLE adapter missing or powered off')
-        if rows[0]['address'] in {self.config[s]['adapter'].upper() for s in ('left','right')}:
+        if self.config.get('virtual_transport','ble')=='ble' and rows[0]['address'] in {self.config[s]['adapter'].upper() for s in ('left','right')}:
             raise ValueError('Physical connections require a separate central adapter')
         return rows[0]
 
@@ -771,6 +785,11 @@ class Worker:
         else:raise ValueError('Unknown controller command')
 
     async def disconnect(self,path):
+        if path.startswith('dircon:'):
+            for side in self.sides.values():
+                if side.application and hasattr(side.application,'disconnect_host'):
+                    await side.application.disconnect_host(path)
+            return
         try:
             node=await asyncio.wait_for(self.bus.introspect('org.bluez',path),3)
             obj=self.bus.get_proxy_object('org.bluez',path,node)

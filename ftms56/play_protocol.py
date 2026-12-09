@@ -157,14 +157,21 @@ class ButtonMapper:
         values = {key:value for key,wire,value,raw in parts if wire == 0}
         if self.shift_field not in values or 8 not in values:
             raise ProtocolError('Incomplete Play button state; cannot swap safely')
-        steer = (values[8] >> 1) ^ -(values[8] & 1)
-        if abs(steer) >= self.threshold:
+        paddle = (values[8] >> 1) ^ -(values[8] & 1)
+        # The same signed paddle carries steering and braking. Outward steering
+        # is negative on the left, positive on the right; the opposite is brake.
+        steer = -paddle if self.side == 'left' else paddle
+        if steer >= self.threshold:
             self.pressed = True
-        elif abs(steer) <= self.effective_release_threshold:
+        elif steer <= self.effective_release_threshold:
             self.pressed = False
-        replacement = {self.shift_field: int(not self.pressed),
-                       8: (199 if self.side == 'left' else 200)
-                       if values[self.shift_field] == 0 else 0}
+        if steer < 0:
+            mapped_paddle = values[8]  # Braking takes precedence over synthetic steering.
+        elif values[self.shift_field] == 0:
+            mapped_paddle = 199 if self.side == 'left' else 200
+        else:
+            mapped_paddle = 0
+        replacement = {self.shift_field: int(not self.pressed), 8: mapped_paddle}
         return b'\x07'+b''.join(varint(key << 3)+varint(replacement[key])
                                  if key in replacement and wire == 0 else raw
                                  for key,wire,value,raw in parts)

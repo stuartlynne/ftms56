@@ -1933,3 +1933,384 @@ hardware retest, kernel build or deployment was performed during this review.
 Raw traces, local configurations and build outputs remain outside Git in the
 existing ignored locations; protocol findings and reproducible patches are
 retained in the repository.
+
+## 2026-12-08: i3nuc remote coach connection setup
+
+Installed the current wheel and `websockets==15.0.1` into the existing user-service
+venv, retaining BLE/crypto dependencies. Backed up the previous package, metadata,
+service and configuration under `~/.local/share/ftms56/deployments/20261208-remote/`
+on i3nuc. No trainer or virtual Play clients were connected during the restart.
+Existing trainer/Play configuration hashes and Play behavior settings were unchanged.
+
+Trainer readiness recovered. Restored the running Play proxy; both virtual sides
+advertise, but physical controllers were still waiting for advertisements at the
+end of verification. No new Zwift pairing/ride test was performed.
+
+Verified the client setup page/API over LAN. A temporary client on the NUC used
+the installed code to complete approval and signed peer heartbeats through live
+Cloudflare to the whiskey coach. Both ends confirmed OK across multiple heartbeat
+intervals. Removed the temporary client identity, disabled/reset the automated
+coach test entry and left the real bridge's saved coach list empty for user setup.
+No provisioning/admin credentials were installed on the client.
+
+## 2026-12-08: encrypted FTMS/vshifters remote telemetry
+
+Added 1 Hz trainer measurements and logical vshifters state, authenticated NaCl
+session encryption, bounded SQLite client queue, durable ACK/replay, separate
+fresh live snapshots and streaming CSV export. 461 Python tests passed; local
+Wrangler integration verified two coaches, encrypted samples, offline replay,
+ACK cleanup and clearing stale live readings. TypeScript build and GUI JavaScript
+syntax checks passed. See `docs/remote-trainer-data.md` for limits and protocol.
+
+Deployed Worker version `bb9cc5e4-5f2c-4cfd-a30d-19edc9901886`, coach receiver and
+NUC client. The existing relay object initially retained handshake-only code due
+to Cloudflare's deferred Durable Object updates. Reapplying the same version with
+immediate object code updates resolved this; retained samples replayed afterward.
+
+Verified real idle trainer power/cadence/speed at the coach, signed heartbeat OK,
+encrypted data status and advancing recording checkpoints. HTTP CSV export
+returned consecutive sequences and expected fields. Trainer and Play settings
+were retained; trainer ready, both physical Plays reconnected and virtual Plays
+advertising. Non-zero riding/real Zwift gear transitions remain a user test.
+
+The NUC clock was discovered about 75 minutes behind accurate UTC; Chrony has no
+reachable/selectable sources. Clock correction approval is pending. Live freshness
+uses monotonic time, but exported source timestamps are currently inaccurate.
+
+## 2026-12-08: client and coach MCP companions
+
+Added optional official MCP SDK 2.x services with Streamable HTTP at `/_mcp`
+and stdio. Read-only tools expose live devices/readings, connection state and
+coach roster/recordings with bounded pages, 64-bit sequence strings and summary
+statistics. SQLite is opened read-only; no device control or key-management tools
+are exposed. See `docs/mcp.md` for setup, tool contracts and access boundaries.
+
+Validation: 480 tests passed in the base environment (optional SDK protocol module
+skipped); 23 focused MCP tests passed in the SDK 2.3.0 environment, including real
+HTTP/stdio initialization, structured tool results, resources, Host/Origin
+rejection, paging/client isolation, read-only SQL and 64-bit precision. A separate
+MCP 1.28.1 client successfully initialized and called the deployed coach service.
+
+Installed independent optional-extra venvs and enabled user systemd services:
+
+- i3nuc: `ftms56-client-mcp.service`, loopback port 36869.
+- whiskey: `ftms56-coach-mcp.service`, loopback port 36870.
+
+Both hosts have user lingering enabled. Genuine MCP requests verified all four
+client and seven coach tools, including the coach's existing recording samples
+and summary. The NUC endpoint was tested through an SSH tunnel. Both main app
+PIDs were unchanged (trainer 181824; coach 318161). No trainer/Play connections
+were interrupted. Remote access remains via SSH; no public MCP route was added.
+The companion code is portable but Windows service installation remains untested.
+Wheel SHA-256: `d462bf8b01a84f921fa01f0f713945ad595ac10876c1988f255a3c16582a1fff`.
+Local deployment evidence: `.local/deployments/i3nuc-20261208-mcp/` (not committed).
+
+## 2026-12-08: i3nuc clock synchronization repaired
+
+User authorized repairing time synchronization. Chrony 4.7 was enabled but had
+never selected a source, with the clock 4488 seconds slow. TLS/NTS key exchange
+probes worked, but Chrony received no NTP responses using NTS, including an
+AEAD-15 compatibility test. Plain NTP probes worked. Exact NTS failure location
+(host versus network) remains undetermined.
+
+Enabled the documented ordinary NTP definitions in
+`/etc/chrony/sources.d/ubuntu-ntp-pools.sources`, added Cloudflare as an independent
+ordinary NTP source in `ftms56-time.sources`, and removed the temporary AEAD
+override. Original configuration is backed up under
+`/var/backups/ftms56-time-20261208/` on i3nuc. Chrony remains enabled at boot.
+
+Chrony stepped forward 4488.089793 seconds, then synchronized normally with
+multiple responding sources; final selected-source uncertainty was about 1.5 ms.
+`timedatectl` reports synchronized and RTC UTC; hardware clock was explicitly
+updated. Compared with whiskey UTC, measured difference was within SSH timing
+uncertainty (29 ms difference with 30 ms half round-trip).
+
+Retained `America/Vancouver`: installed tzdata 2026b already implements permanent
+UTC-7, verified for January, July and December 2027. Its displayed abbreviation
+is still MST, not PCT; the numeric offset and transition behavior are correct.
+No Phoenix substitution or custom timezone database was needed.
+
+Trainer and MCP PIDs unchanged; trainer ready and encrypted coach data connected.
+Earlier recorded source timestamps retain the original clock error; subsequent
+samples use corrected UTC. Detailed local evidence is in
+`.local/deployments/i3nuc-20261208-time/` (not committed).
+
+## HRM and dashboard sensor feed — 2026-12-09
+
+Added isolated BLE Heart Rate Service input with original RR preservation,
+FTMS bpm insertion and HRS notifications on the existing DIRCON endpoint.
+Tests cover uint8/uint16 HR, contact/energy flags, multiple RR per packet,
+truncated records, FTMS optional-field ordering/removal, freshness, two independent
+DIRCON subscribers, no RR replay, HRM reconnect isolation, configuration persistence,
+MCP cursor/epoch/retention handling and actual-meter versus trainer fallback data.
+
+Initial complete suite: 495 passed, 1 optional-MCP skip; separate MCP 2 environment:
+26 passed. The synthetic original-RR → local HTTP → MCP/stdIO test (30 events)
+measured 1.96 ms median, 3.20 ms maximum delivery, with no duplicates or snapshot
+cache delay. This does not measure BLE/strap latency or polling wait time.
+An additional mDNS add/remove check passed after the full suite.
+
+Installed on i3nuc in both the bridge and separate MCP environments. Trainer-ready
+state and preserved configuration verified; Play proxy restored and both physical
+controllers reconnected. Remote MCP handshake and `sensor_events` verified through
+SSH from Whiskey. Test/install evidence and prior-package backups are under
+`.local/deployments/i3nuc-20261209-hrm` locally and
+`~/.local/share/ftms56/deployments/20261209-hrm` on i3nuc.
+
+JavaScript syntax checked and served GUI verified by HTTP. Browser automation was
+unavailable (desktop browser attachment requires an app update); visual layout
+review remains manual. Live strap/actual Zwift validation is separate from the
+synthetic checks above.
+
+Live H10 check later in the same session: discovered **Polar H10 9F65612A** on
+central adapter `00:1A:7D:DA:71:15` at -64 dBm and connected without requesting
+pairing. Source reported bpm and raw RR (contact flag unsupported). Saved selection
+survived in the GUI/configuration. A real TCP DIRCON client from Whiskey discovered
+HRS and its notify characteristic, read FTMS HR support and received 5 original
+HRS packets plus 56 FTMS packets carrying HR during a five-second check. It then
+disconnected, leaving Zwift free to pair.
+
+Live HTTP MCP over the SSH tunnel, polled every 50 ms for 45 seconds, delivered
+42 consecutive H10 packets in one connection session with no history gaps or
+client errors. Receipt-to-consumer **upper estimates** were 33.50 ms median and
+56.48 ms maximum. These exclude strap/BLE/helper delays before bridge receipt;
+they are not ECG-to-screen timing. Evidence: `dircon-result.json` and
+`live-sensor-feed.jsonl` in the local deployment directory. Actual Zwift Heart Rate
+slot recognition remains the user's next pairing test.
+
+## Separate sensor DIRCON identities — 2026-12-09
+
+Added independently advertised read-only Cycling Power and HRS endpoints, sharing
+existing physical connections. Four TCP/protocol tests cover concurrent trainer
+plus power/HR observers, exact raw measurement fan-out, subscription isolation,
+trainer-loss independence, rejection of controls, metadata reads, unique mDNS
+identities, disabling endpoints and bind-failure isolation. The full suite passed
+500 tests (one optional-MCP module skipped); GUI JavaScript syntax also passed.
+Source-only power on the new endpoint never uses trainer fallback. The combined
+trainer remains unchanged. Deployment/test artifacts are retained under
+`.local/deployments/i3nuc-20261209-sensor-dircon`.
+
+Deployment completed after the initial Zwift attempt was found to still be running
+the earlier build. Both bridge and MCP packages updated on i3nuc, with previous
+packages/configuration backed up. Live mDNS discovery from Whiskey resolved all
+three names at `192.168.40.207`: `vKICKR5_54BD:36866`, `vPower2Max:36871` and
+`vPolarH10:36872`, with distinct serials/MACs and the intended service UUID lists.
+Real TCP checks verified discovery, model-name reads, subscription acceptance and
+per-endpoint client counts on both new ports. Physical sensors were disconnected
+at that moment, so this check verified endpoints but not live sensor notifications.
+Evidence: `mdns-live.json`, `live-result.json` and `install.txt` in the deployment
+directory. Zwift's separate-device discovery remains the next user test.
+
+The user subsequently confirmed Zwift paired both separate sensor identities
+(vPower2Max and vPolarH10) with its BLE/ANT+ dongles unplugged; the supplied pairing
+screenshot showed 60 bpm from vPolarH10. Nonzero power was not established by that
+screenshot.
+
+## Native Play DIRCON transport — 2026-12-09
+
+Added optional `virtual_transport=dircon`, with independent native Play endpoints
+on 36873/36874. The physical BLE connections and native encrypted Play protocol
+remain in use. Four actual-TCP tests cover independent handshakes, encrypted
+buttons/haptic forwarding, disconnect/reconnect and key isolation, fragmented and
+coalesced packets, malformed-peer isolation, subscriptions, discovery permissions,
+unique advertisements and configuration. Full suite: **504 passed, one optional
+MCP module skipped**. GUI JavaScript syntax passed; browser visual review remains
+manual.
+
+Installed on i3nuc after confirming no active virtual trainer, sensor or Play
+clients. Updated both bridge/MCP environments, retaining prior packages and Play
+configuration under `~/.local/share/ftms56/deployments/20261209-play-dircon`.
+Wheel SHA256: `42984d34019673c195f42a40ae97c14a019117f38ad1c84e54ca0bfdfb181a13`.
+Live discovery from Whiskey resolved **vPlay Left:36873** and **vPlay Right:36874**
+on 192.168.40.207, each advertising the native Zwift service and distinct identity.
+Concurrent real TCP probes completed each native encrypted handshake and decrypted
+the released-button message, then disconnected. No session keys were recorded.
+Evidence is retained in `.local/deployments/i3nuc-20261209-play-dircon` as
+`tests.txt`, `install.txt`, `mdns-live.json` and `live-result.json`.
+
+This verifies our deployed transport and protocol implementation; actual Zwift
+recognition, handshake and in-game behavior await the user's test. Native Play
+manufacturer-data identification over DIRCON remains an unverified boundary.
+
+User's first native Play test: other DIRCON sensors remained visible, but neither
+vPlay appeared in the Controls picker. Retrieved Vulcan's Zwift log for the
+12:31–12:33 session. Zwift explicitly logged `CreateWFTNPDevice` for both vPlays,
+recognized the advertised 128-bit Zwift service, registered characteristics
+02/03/04/06, and listed both as `Non-Selected ... [BLE (LAN)]`. Live proxy counters
+showed zero TCP connections/requests for both endpoints, with both physical Plays
+connected. This establishes mDNS ingestion and internal device registration, but
+not Controls-role recognition or a native handshake. It does not establish that
+Play traffic itself cannot traverse DIRCON. The missing native BLE manufacturer
+identity is a candidate explanation, not confirmed causation. Log retained at
+`.local/deployments/i3nuc-20261209-play-dircon/discovery-test/zwift-log.txt`.
+
+Name-only follow-up: changed just the two DIRCON service instance names to
+`Zwift Play-L 0056` and `Zwift Play-R 0057`, as requested. Four focused TCP tests
+passed. Patched `play_dircon.py` in both installed environments on i3nuc, backing
+up the original files under `20261209-play-name-test`, and restarted only the
+Play proxy with no virtual Play clients connected. Source SHA256 matches local:
+`d62db69c03e84117d5a36a3539e40856fd7b0736b76f7c6e0c506a2c758a6913`.
+Live mDNS comparison confirmed identical addresses, ports and all TXT records
+(including original service UUIDs, MACs and serials); only instance names changed.
+
+Compared the failed native DIRCON session with a retained working BLE session
+(`zwift-ble-old5.txt`, 15:14–15:15). BLE logs add component type 21 for right and
+20 for left before connecting, then report firmware 1.3.1 and select Right Input /
+Left Input after connection. The native DIRCON log lacks those component entries.
+The working BLE session also lists controllers as Non-Selected before assignment,
+confirming that this label alone is not an error. No identification rule has yet
+been established from these logs. Name experiment result awaits user test; TCP
+request metadata will distinguish discovery reads from writes if Zwift connects.
+
+Name experiment failed in the user's next session: neither Play appeared in
+Controls. Zwift logged both new names and their service, but proxy TCP connection
+and request counters remained zero, with both physical Plays connected.
+
+The same session also exposed separate sensor No Signal/reconnect loops. Retained
+`zwift-name-test.txt` and `status-no-signal.json` under the discovery-test evidence
+directory. Zwift explicitly configured inactivityTimeout=10s and disconnected
+both sensor endpoints with error 35 after ten seconds. Bridge packet trace for
+13:49:30–13:53:00 i3nuc local time (Zwift log clock is an hour behind) shows 15
+successful discovery and subscription cycles per sensor, successful metadata
+reads, and zero incoming HRM or power-meter measurements. All 210 traced sensor
+replies recorded combined power source `trainer`. Thus GUI combined power could
+be live through fallback while the separate vPower2Max had no samples. H10's last
+recorded measurement in the inspected recent trace was at 13:45:49.809. Both
+physical sensor helpers repeatedly logged TimeoutError; exact scan versus connect
+failure phase is not exposed by current helper errors. Pending a live awake-sensor
+test; no invented samples or trainer fallback were added to standalone sensors.
+
+FC82 probe result: user saw and selected **KICKR BIKE PRO 0056**. Vulcan's
+Zwift log assigned role **Steering** and added component type 17 before connection,
+then the ZwiftProtocol component after connection. Probe journal confirms real
+TCP connections from Vulcan (192.168.40.60), service/characteristic discovery,
+ASYNC and SYNC TX subscriptions, metadata reads, and a write to RX containing
+exactly eight bytes: `52 69 64 65 4f 6e 02 04` (`RideOn`, 02, 04). No public key
+was present. Zwift retried this write about every six seconds. The discovery-only
+probe intentionally returned UNSUPPORTED, so a completed protocol session or
+functional controls are not claimed. This establishes selection with the combined
+KICKR BIKE PRO name/FC82 advertisement, not which of those fields alone is sufficient.
+Port 36875 worked for discovery and connection; 36867 was not required for this
+experiment. Saved logs: `discovery-test/zwift-fc82.txt` and
+`discovery-test/fc82-probe-journal.txt` under the Play DIRCON deployment evidence.
+
+## FC82 gateway and sensor follow-up — 2026-12-09
+
+Implemented an optional FC82 gateway over the existing native Play TCP proxies.
+The gateway completes RideOn 02 04 → 02 00, serves input-only device information,
+configuration and battery replies, combines processed native Play states into
+Ride keypad messages, and clears/reconnects each source independently. Tests cover
+exact known keypad frames, pre-handshake rejection, configuration replies,
+handshake-before-subscription queueing, actual simultaneous native TCP sessions,
+combined inputs, one-side disconnect release, ownership and teardown. Full suite:
+506 passed, one optional MCP module skipped.
+
+Installed wheel SHA256
+`e98ed5a1ecb931cabca7783be71e6ec76031f4191c7073bde7cfccd907492feb`
+in both i3nuc environments with backups at
+`~/.local/share/ftms56/deployments/20261209-ride-gateway`.
+Stopped the discovery-only probe and enabled the optional `ftms56-ride.service`.
+The deployed gateway completed a real network simulator handshake, answered GET
+objects 0, 16, 1024, 771, connected to both native Play sessions, and supplied three
+idle keypad frames over 14 seconds. Both real physical Plays remained connected;
+closing the simulator released both native virtual sessions. This is not yet
+confirmation of in-game Zwift button operation. Host-originated Ride haptics are
+not translated; existing local shift feedback remains in the native worker.
+
+H10 reconnected after the installation and supplied fresh bpm and RR data.
+A live TCP reader of vPolarH10 received six original HRS notifications containing
+seven RR intervals (65–66 bpm). It remained connected in the subsequent health
+check. Power2Max was not advertising while the user was away from the bike.
+Improved helper errors now explicitly identify address, adapter and failure phase;
+the latest Power2Max failure was `scanning for advertisement: TimeoutError`, not
+a failed GATT write or DIRCON subscription. Its awake/nonzero-power test remains
+pending. Evidence: `tests.txt`, `install.txt`, `mdns.json`, `live-gateway.json` and
+`live-hrm.json` under `.local/deployments/i3nuc-20261209-ride-gateway`.
+
+Awake-sensor follow-up: after the user returned to the bike, Power2Max connected
+and primary power returned from trainer fallback to `meter`. Concurrent real TCP
+subscribers on vPower2Max and vPolarH10 received 36 packets each in approximately
+35 seconds, with no receive timeouts. Raw power ranged from -1 to 446 W (26 nonzero
+positive samples); HR ranged 67–73 bpm. Both streams were genuine physical source
+measurements. This verifies nonzero sensor-to-DIRCON fan-out; Zwift consumption
+and sustained-ride reliability still require the user's next test. Evidence:
+`live-sensors-awake.json` in the gateway deployment directory.
+
+First real Zwift session with the gateway: Zwift completed the FC82 handshake,
+reported `Comms established`, decoded the synthetic device information as Zwift
+Ride, and added component type 23. It then unpaired the endpoint during this
+classification sequence (local disconnect reason=game); sustained controls are
+not yet verified. User also observed KICKR BIKE PRO 0056 in Power Source despite
+this endpoint exposing no Cycling Power/FTMS service and emitting no power data.
+The name/FC82 presentation causes initial trainer classification before identity
+reads. Saved log: gateway deployment `zwift-test.txt`.
+
+After reselecting Controls, user reported everything connected, with HR selected
+through KICKR5_54BD. Live check confirmed Zwift's FC82 session remained connected
+for about 53 seconds with completed handshake, all four configuration requests
+answered, both native Play inputs active and 11 keypad frames sent. Power2Max was
+selected without fallback (281 W in the snapshot), its standalone DIRCON endpoint
+had one client, and H10 was supplying fresh HR/RR (67 bpm). Separate vPolarH10 had
+no client, consistent with HR being consumed through the combined trainer.
+Actual shift/steer/button behavior still awaits user confirmation.
+
+
+### 2026-12-09 — Play brake sign correction
+
+The live tutorial brake hold was captured in the local deployment evidence
+`i3nuc-20261209-ride-gateway/brake-samples.jsonl`. Raw field 8 reached wire
+200 on the left and 199 on the right, but the old absolute-magnitude mapper
+converted it into shifting and cleared the analog field. Field 9 remained zero.
+The mapper now consumes only the steering direction for shifting and passes
+braking through. Older left-steering test fixtures that used positive paddle
+values were corrected to the captured negative steering direction.
+
+Validation: 509 tests passed, one optional module skipped. After simplifying the
+mapper conditional without changing behavior, the 47 protocol, independent Play
+session and Ride gateway tests passed again. Regression cases cover left/right
+brake preservation, shift release, simultaneous small-button/brake input, and
+exact Ride analog frame encoding. Actual tutorial acceptance still requires the
+user's retry; unit tests do not establish Zwift's interpretation.
+
+### 2026-12-09 — Combined KICKR BIKE PRO endpoint
+
+513 tests passed, one optional MCP module skipped. New actual-TCP tests cover the
+merged service catalog, exact power/HR notification forwarding, FTMS ERG writes
+and indications, Zwift ratio SET routing and host disconnect after backend loss.
+Settings tests cover persistence, active-session rejection and stale status.
+The identity test verifies our intended capability encoding, not acceptance by
+Zwift.
+
+Deployed wheel SHA256:
+`2694237564df48677a6885085ba692186a04baf21ef2269c2045124feb7f12fa`.
+Both i3nuc virtual environments passed pip check. A live TCP probe on 36875
+verified all six services, RideOn handshake and real Cycling Power, Indoor Bike
+Data and H10 notifications. Management HTML contains the new selector and its
+POST API persists combined mode. JavaScript syntax checked. Browser integration
+could not attach, so visual rendering remains unchecked. Actual combined-role
+Zwift pairing, shifting and resistance behavior await the user's trial.
+
+Combined identity follow-up: actual Zwift pairing delivered power, cadence and
+HR, but rejected the flat DevInfo payload, leaving controls uninitialized despite
+both native Play links and emitted input frames. Corrected the FC82 nested
+DeviceInformation wrapper; six combined/controller gateway tests passed. This
+is a targeted reply-format correction pending live acceptance.
+
+Follow-up live validation: controller identity decoding and button operation
+recovered; user confirmed buttons. Added modern 0x3f SET translation with 0x40
+correlated replies, verified in actual Zwift logs. Corrected grade/wind to
+preserve their existing zigzag values; captured +1.55% and negative-grade tests
+cover the wire conversion. Final suite: 516 passed, one optional module skipped.
+Combined dual capability identity (trainer 209, input 1) now decodes successfully.
+Live ratio reached 5.4899/gear 24 with trainer-acknowledged circumference 2956.1 mm;
+grade matched 1.58%. User confirmation of the warning disappearing remains open.
+EBrake is rejected as unsupported; graceful gateway stop with active TCP sessions
+also remains a follow-up issue.
+
+Combined endpoint confirmed by user: changing its internal identity to the short
+bridge name `vKICKR BIKE`, without Zwift Ride manufacturer/product/UID fields,
+resolved the reported warning in the user's test ("works"). The advertised
+pairing name remains KICKR BIKE PRO 0056. Retained the accepted protocol 2.3,
+trainer/input capabilities (20/1), modern SET translation and neutral-brake
+handling. Final identity regression checks: ten focused tests passed. This does
+not isolate name versus product-field effects or constitute a long ride test.

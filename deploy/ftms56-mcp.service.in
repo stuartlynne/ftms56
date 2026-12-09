@@ -1,0 +1,17 @@
+# Render one copy per role: ftms56-client-mcp / ftms56-coach-mcp.
+# Use absolute paths. Coach additionally needs --state-dir if not the default.
+[Unit]
+Description=ftms56 @ROLE@ read-only MCP companion
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=@EXECUTABLE@ --role @ROLE@ --backend @BACKEND@ --port @PORT@
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

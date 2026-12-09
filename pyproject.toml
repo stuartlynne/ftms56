@@ -12,14 +12,21 @@ license = "MIT"
 dependencies = []
 
 [project.optional-dependencies]
+mcp = ["mcp>=2.3,<3"]
 ble = ["bleak>=3.0.2,<4"]
 play = ["bleak>=3.0.2,<4", "cryptography>=43,<48"]
+coach = ["cryptography>=43,<48", "websockets>=15,<18", "PyNaCl>=1.5,<2"]
+remote = ["cryptography>=43,<48", "websockets>=15,<18", "PyNaCl>=1.5,<2"]
 
 [project.scripts]
 ftms56 = "ftms56.cli:main"
+ftms56-coach = "ftms56.coach.cli:main"
+ftms56-remote-client = "ftms56.remote_client:main"
+ftms56-mcp = "ftms56.mcp_service:main"
 
 [tool.setuptools.package-data]
-ftms56 = ["status.html"]
+ftms56 = ["status.html", "remote.html"]
+"ftms56.coach" = ["index.html"]
 
 [tool.setuptools.packages.find]
 include = ["ftms56*"]

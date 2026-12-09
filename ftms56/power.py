@@ -4,6 +4,8 @@ Cycling Power Measurement follows Bluetooth SIG GATT Specification Supplement
 2026-09-09 section 3.75. No meter calibration/control writes are issued.
 """
 
+from .sensor import SensorConnection
+
 from collections import deque
 import struct
 import time
@@ -113,47 +115,28 @@ class PowerMux:
         return self.active, sources[self.active].power if self.active else None
 
 
-class MeterConnection:
-    """Nonblocking private GATT peer; failures never tear down the trainer."""
+class MeterConnection(SensorConnection):
+    """Cycling Power sensor; the original meter measurements stay independent."""
+    service = CYCLING_POWER
+    measurement_uuid = POWER_DATA
+    read_uuids = (POWER_FEATURE, SENSOR_LOCATION)
+    label = "power meter"
+
     def __init__(self, address, adapter, emit, timeout=35):
-        self.address, self.adapter, self.emit, self.timeout = address, adapter, emit, timeout
-        self.worker = None
-        self.ready = False
-        self.error = None
-        self.feature_hex = None
-        self.location = None
-        self.cadence = None
-        self.crank = None
-        self.crank_seen = None
+        super().__init__(address, adapter, emit, timeout)
+        self.feature_hex = self.location = None
+        self.crank = self.crank_seen = self.cadence = None
         self.reading = PowerReading()
         self.revision = 0
-        self.next_connect = 0
-        self.backoff = .5
-        self.current = None
-        self.queue = deque()
-        self.sequence = 0
-        self.out = bytearray()
-        self.decoder = Decoder()
-        self.connect_deadline = 0
-        self.partial_since = None
 
-    def close(self):
-        if self.worker:
-            self.worker.close()
-            self.worker = None
-        self.ready = False
-
-    def fail(self, message, now):
-        self.close()
-        self.error = message
-        self.next_connect = now+self.backoff
-        self.backoff = min(10,self.backoff*2)
-        self.current = None
-        self.queue.clear()
-        self.out.clear()
-        self.decoder = Decoder()
-        self.partial_since = None
+    def reset_measurement(self):
         self.crank = self.crank_seen = self.cadence = None
+
+    def read_value(self, uuid, value):
+        if uuid == POWER_FEATURE and len(value) == 4:
+            self.feature_hex = value.hex()
+        elif uuid == SENSOR_LOCATION and len(value) == 1:
+            self.location = value[0]
 
     def measurement(self, data, now):
         watts, fields = cycling_power(data)
@@ -172,87 +155,6 @@ class MeterConnection:
         self.reading.observe(watts,now)
         self.revision += 1
         self.emit(data,now)
-
-    def packet(self, packet, now):
-        from .ble import READY
-        if packet.op==0:
-            if packet.code or packet.body!=READY or self.current or self.queue or self.ready:
-                raise ProtocolError('Power meter BLE helper: '+packet.body.decode(errors='replace'))
-            self.queue.append(Packet(CHARACTERISTICS,body=CYCLING_POWER))
-            return
-        if packet.op==NOTIFY:
-            if packet.uuid==POWER_DATA:
-                self.measurement(packet.value,now)
-            return
-        if self.current is None or packet.op!=self.current.op or packet.seq!=self.current.seq:
-            raise ProtocolError('power meter reply does not match request')
-        request,self.current = self.current,None
-        if not packet.code and packet.uuid!=request.uuid:
-            raise ProtocolError('power meter reply UUID mismatch')
-        if request.op==CHARACTERISTICS:
-            if packet.code:
-                raise ProtocolError('device lacks Cycling Power service')
-            chars=characteristics(packet.body)
-            if not chars.get(POWER_DATA,0) & 4:
-                raise ProtocolError('device lacks Cycling Power Measurement notifications')
-            self.queue.append(Packet(SUBSCRIBE,body=POWER_DATA+b'\x01'))
-            for uuid in (POWER_FEATURE,SENSOR_LOCATION):
-                if chars.get(uuid,0) & 1:
-                    self.queue.append(Packet(READ,body=uuid))
-        elif request.op==SUBSCRIBE:
-            if packet.code:
-                raise ProtocolError('power meter rejected measurement subscription')
-            self.ready,self.error,self.backoff = True,None,.5
-        elif not packet.code:
-            if request.uuid==POWER_FEATURE and len(packet.value)==4:
-                self.feature_hex=packet.value.hex()
-            elif request.uuid==SENSOR_LOCATION and len(packet.value)==1:
-                self.location=packet.value[0]
-
-    def tick(self, now):
-        try:
-            if self.worker is None:
-                if now<self.next_connect:
-                    return
-                from .ble import BleWorker
-                self.worker=BleWorker(self.address,self.adapter,self.timeout)
-                self.worker.sock.setblocking(False)
-                self.connect_deadline=now+self.timeout+2
-            if not self.ready and now>=self.connect_deadline:
-                raise TimeoutError('power meter BLE connection timed out')
-            for _ in range(4):
-                try:
-                    data=self.worker.sock.recv(65536)
-                except BlockingIOError:
-                    break
-                if not data:
-                    raise ConnectionError('power meter BLE disconnected')
-                for packet in self.decoder.feed(data):
-                    self.packet(packet,now)
-                if self.decoder.buffer and self.partial_since is None:
-                    self.partial_since=now
-                elif not self.decoder.buffer:
-                    self.partial_since=None
-            if self.partial_since is not None and now-self.partial_since>5:
-                raise TimeoutError('partial power meter frame timed out')
-            if self.current and now>=self.request_deadline:
-                raise TimeoutError('power meter GATT request timed out')
-            if self.current is None and self.queue:
-                p=self.queue.popleft()
-                self.sequence=(self.sequence+1)%256
-                self.current=Packet(p.op,self.sequence,body=p.body)
-                self.request_deadline=now+5
-                self.out.extend(self.current.encode())
-            if self.out:
-                try:
-                    sent=self.worker.sock.send(self.out)
-                    if not sent:
-                        raise ConnectionError('power meter helper write closed')
-                    del self.out[:sent]
-                except BlockingIOError:
-                    pass
-        except (OSError,ProtocolError,ValueError) as exc:
-            self.fail(f'{type(exc).__name__}: {exc}',now)
 
     def status(self, now):
         return dict(address=self.address,adapter=self.adapter,connected=self.ready,error=self.error,

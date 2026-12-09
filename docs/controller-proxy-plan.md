@@ -76,12 +76,16 @@ flipping a byte will fail its authentication tag. Some current reference clients
 also attempt alternative initialization; plaintext operation on this hardware
 has not been tested and must not be presumed.
 
-The documented decoded button message starts with `0x07` and protobuf fields:
-side (1), navigation/action buttons (2–5), logo/power (6), shift (7), steering
-(8), and braking (9). Buttons are active-low; analog values require their wire
-encoding to be respected. Check actual field meanings on BOTH physical sides
-with labelled press/release captures before applying the remap. Do not rely on
-all historic decoders agreeing about fields 6 and 7 or the analog interpretation.
+The decoded button message starts with `0x07` and protobuf fields:
+side (1), navigation/action buttons (2–5), shift (6 on our tested Plays),
+logo/power (7), and signed steering/braking (8). Field 9 remains unknown.
+The December 9, 2026 brake capture corrected the earlier assumption that field 9
+carried braking: field 8 is zigzag encoded, with left braking +100 (wire 200)
+and right braking -100 (wire 199). Steering has the opposite sign on each side.
+Buttons are active-low. Preserve braking through the swap mapper; only the
+steering direction should generate a shift. Check actual field meanings on
+BOTH physical sides with labelled captures rather than relying on all historic
+decoders agreeing about fields 6 and 7 or the analog interpretation.
 
 This target is **not Click V2**. Its daily unlock behavior should not be imported
 as a requirement for these controllers. Newer Play 2.0.1 firmware links both halves

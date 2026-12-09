@@ -1,0 +1,15 @@
+# Template only; render absolute paths before installing as a user service.
+[Unit]
+Description=ftms56 coach management and receive journal
+
+[Service]
+Type=simple
+ExecStart=@EXECUTABLE@ --state-dir @STATE_DIR@ --port @PORT@
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

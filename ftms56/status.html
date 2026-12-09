@@ -34,6 +34,7 @@
 <body>
 <span class="badge" id="connection">Connecting…</span>
 <h1>ftms56</h1><div class="muted">KICKR Direct Connect bridge</div>
+<details style="margin-top:20px"><summary style="cursor:pointer">Remote coach connections</summary><iframe src="/coaching" title="Coach connection setup" style="width:100%;height:410px;border:1px solid #344155;border-radius:12px;margin-top:12px"></iframe></details>
 <p class="warning">Virtual shifting is experimental. Set the actual chainring/sprocket ratio before riding.</p>
 <div class="grid">
  <article><h2>Bridge → Wahoo KICKR5</h2><div class="value" id="wahoo-link">Checking…</div><p id="wahoo-address" class="muted">—</p></article>
@@ -49,6 +50,17 @@
  <p class="muted" id="trainer-selection-state" role="status">—</p>
  <p class="muted" id="trainer-scan-errors"></p>
  <p class="muted" id="upstream-redundancy">Single trainer connection</p>
+</article>
+<article style="margin-top:16px" id="ride-panel" hidden>
+ <h2>KICKR BIKE PRO · experimental</h2>
+ <label for="ride-mode">Provide through this device
+ <select id="ride-mode" disabled>
+  <option value="controls">Play controls only</option>
+  <option value="combined">Trainer, power, heart rate and Play controls</option>
+ </select></label>
+ <p id="ride-status" class="muted">Checking gateway…</p>
+ <p class="muted">Combined mode uses the power source and heart-rate strap selected below. Pair KICKR BIKE PRO for power, cadence, resistance, heart rate and controls. Select Sterzo afterward if you want it for steering. Disconnect KICKR BIKE PRO before changing this setting; re-pair in Zwift after changing it.</p>
+ <p id="ride-error" class="warning" role="status"></p>
 </article>
 <article style="margin-top:16px">
  <h2>Zwift Play controllers · experimental</h2>
@@ -123,7 +135,20 @@
  <p id="power-selection-state" class="muted" role="status">Wake the power meter by turning the cranks before scanning.</p>
  <p id="power-active" class="muted">Checking active power source…</p>
  <p id="power-readings" class="muted">—</p>
+ <p id="power-dircon-state" class="muted"></p>
  <p id="power-errors" class="muted"></p>
+</article>
+<article style="margin-top:16px">
+ <h2>Heart rate monitor</h2>
+ <p class="muted">Connect a BLE strap here once. The virtual trainer supplies bpm; its Heart Rate service and the MCP sensor feed preserve RR intervals for your dashboard.</p>
+ <label>Strap <select id="hrm-device"><option value="">Disabled</option></select></label>
+ <label><input id="hrm-pair" type="checkbox"> Request BLE pairing (for straps requiring a secure connection)</label>
+ <p><button id="scan-hrm" type="button">Find heart rate monitors</button>
+ <button id="select-hrm" type="button" disabled>Use selected HRM</button></p>
+ <p id="hrm-selection-state" class="muted" role="status">Wear the strap to wake it before scanning. Disconnect Zwift before scanning.</p>
+ <p id="hrm-reading">No HRM configured</p>
+ <p id="hrm-dircon-state" class="muted"></p>
+ <p id="hrm-errors" class="muted"></p>
 </article>
 <article style="margin-top:16px">
  <h2>Physical drivetrain</h2>
@@ -179,6 +204,26 @@
  let selectedTrainer=null, editedTrainer=false, selectionBusy=false, automaticScanAttempted=false;
  let trainerSelection=null, trainerClients=0;
  let trainerError=null, trainerRenderKey='';
+ let rideBusy=false;
+ document.getElementById('ride-mode').addEventListener('change',async event=>{
+  rideBusy=true;event.target.disabled=true;set('ride-error','');
+  try{await trainerRequest('/api/ride-gateway',{mode:event.target.value})}
+  catch(error){set('ride-error',error.message)}
+  finally{rideBusy=false}
+ });
+ function renderRide(r){
+  document.getElementById('ride-panel').hidden=!r?.configured;
+  if(!r?.configured)return;
+  const select=document.getElementById('ride-mode');
+  if(!rideBusy)select.value=r.requested_mode||r.mode||'controls';
+  select.disabled=rideBusy||!r.available||r.clients>0;
+  set('ride-status',r.available?
+   (r.mode==='combined'?'Combined services':'Controls only')+' · '+r.clients+' Zwift connection(s)'+
+   (r.mode==='combined'?' · Trainer backend '+(r.trainer_connected?'connected':'idle'):'')+
+   (r.requested_mode!==r.mode?' · Waiting to apply selected mode':'')+
+   (r.clients?' · Disconnect KICKR BIKE PRO to change services':''):
+   (r.error||'Gateway not running'));
+ }
  async function trainerRequest(path,payload){
   const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(payload),signal:AbortSignal.timeout(5000)});
@@ -228,6 +273,45 @@
   try{await trainerRequest('/api/trainers/select',{id:selectedTrainer});editedTrainer=true;}
   catch(e){trainerError=String(e);set('trainer-selection-state',trainerError);}
   finally{selectionBusy=false;}
+ });
+ const hrmSelect=document.getElementById('hrm-device'), hrmPair=document.getElementById('hrm-pair');
+ const hrmScan=document.getElementById('scan-hrm'), hrmApply=document.getElementById('select-hrm');
+ let hrmEditing=false, hrmBusy=false, hrmKey=null, hrmState=null, hrmClients=0, hrmScanning=false;
+ function renderHrm(p,clients){
+  if(!p)return;
+  hrmState=p;hrmClients=clients;
+  const key=JSON.stringify(p.devices);
+  if(key!==hrmKey){
+   const chosen=hrmEditing?hrmSelect.value:(p.selected_id||'');hrmKey=key;hrmSelect.replaceChildren();
+   hrmSelect.add(new Option('Disabled',''));
+   for(const d of p.devices)hrmSelect.add(new Option(d.name+' · '+d.address+(d.rssi==null?'':' · '+d.rssi+' dBm'),d.id));
+   hrmSelect.value=chosen;
+  }
+  if(!hrmEditing){hrmSelect.value=p.selected_id||'';hrmPair.checked=p.pair;}
+  hrmSelect.disabled=hrmPair.disabled=hrmBusy;
+  hrmScan.disabled=hrmBusy||p.scanning||clients>0;
+  hrmApply.disabled=hrmBusy||!hrmEditing;
+  if(hrmScanning&&!p.scanning&&p.scanned){hrmScanning=false;set('hrm-selection-state','Scan complete. Select a strap and apply.');}
+  const r=p.reading;
+  set('hrm-reading',!p.selected_id?'No HRM configured':!r?'Connecting…':
+   (r.connected?'Connected':'Reconnecting')+' · '+n(r.bpm)+' bpm · '+(r.age_s==null?'no measurements yet':n(r.age_s,1)+' s old')+
+   (r.last_measurement?' · '+r.last_measurement.rr_ticks.length+' RR interval(s) in last packet'+
+    (r.last_measurement.contact===false?' · Poor/no skin contact':''):'') );
+  set('hrm-errors',[...p.errors,...(r&&r.error?[r.error]:[])].join(' · '));
+ }
+ for(const input of [hrmSelect,hrmPair])input.addEventListener('change',()=>{hrmEditing=true;renderHrm(hrmState,hrmClients);});
+ hrmScan.addEventListener('click',async()=>{
+  hrmBusy=true;renderHrm(hrmState,hrmClients);
+  try{await trainerRequest('/api/hrm/scan',{});hrmScanning=true;set('hrm-selection-state','Scanning… wear the strap and keep it in range.');}
+  catch(e){set('hrm-selection-state',String(e));}
+  finally{hrmBusy=false;renderHrm(hrmState,hrmClients);}
+ });
+ hrmApply.addEventListener('click',async()=>{
+  hrmBusy=true;renderHrm(hrmState,hrmClients);
+  try{const p=await trainerRequest('/api/hrm/select',{id:hrmSelect.value||null,pair:hrmPair.checked});hrmEditing=false;renderHrm(p,hrmClients);
+   set('hrm-selection-state',(p.persistent?'HRM selection saved. ':'HRM selected for this run. ')+(p.selected_id?'Pair the virtual trainer in Zwift’s Heart Rate slot to test DIRCON HRM.':''));}
+  catch(e){set('hrm-selection-state',String(e));}
+  finally{hrmBusy=false;renderHrm(hrmState,hrmClients);}
  });
  const powerScanButton=document.getElementById('scan-power'), powerSelectButton=document.getElementById('select-power');
  let selectedPower=null, editingPower=false, powerBusy=false, powerState=null, powerClients=0, powerRenderKey=null, powerScanRequested=false;
@@ -411,6 +495,7 @@
   if(thresholds&&!editingThresholds&&!playControlBusy){paddlePress.value=thresholds.press_threshold;paddleRelease.value=thresholds.configured_release_threshold??thresholds.release_threshold;}
   set('fast-release-detail',thresholds?'Press ≥ '+thresholds.press_threshold+' · Release ≤ '+thresholds.release_threshold:'Release sooner as the paddle returns');
   set('controller-live',sides.length?sides.map(s=>s.side.toUpperCase()+': '+s.state+
+    '\n  Virtual transport: '+(s.virtual_transport||'ble').toUpperCase()+(s.dircon?' · Port '+s.dircon.port+' · '+s.dircon.clients+' TCP client(s) · '+s.dircon.requests+' requests':'')+
     '\n  Virtual state: '+(s.virtual_state||'unknown')+' · '+n(s.virtual_state_age_s,1)+' s'+
     '\n  Physical state: '+(s.hardware_state||'disabled')+' · '+n(s.hardware_state_age_s,1)+' s'+
     '\n  Physical: '+(s.physical_connected?'connected':'disconnected')+' · Physical handshake: '+(s.physical_handshake?'established':'waiting')+' · Virtual: '+(s.virtual_connected?'connected':'disconnected')+
@@ -450,6 +535,13 @@
    renderControllers(s.controllers,s.clients);
    haveStatus=true;
    renderPower(s.power_sources,s.clients);
+   renderHrm(s.heart_rate,s.clients);
+   for(const kind of ['power','hrm']){
+    const d=s.sensor_dircon?.[kind];
+    set(kind+'-dircon-state',!d?.enabled?'Separate DIRCON device disabled':
+     d.name+' · Port '+d.port+' · '+(d.listening?(d.advertised?'Advertised':'Listening; not advertised'):'Not listening')+
+     ' · '+d.clients+' app connection(s)'+(d.source_connected?' · Sensor connected':' · Sensor offline')+(d.error?' · '+d.error:''));
+   }
    if(!editingGearing&&!savingGearing){ringInput.value=s.drivetrain.chainring_teeth??'';cogInput.value=s.drivetrain.rear_cog_teeth??'';}
    ringInput.disabled=cogInput.disabled=savingGearing||s.trainer_selection.switching;
    gearingButton.disabled=savingGearing||s.trainer_selection.switching;
@@ -472,6 +564,7 @@
    set('scale-help','100% uses the calibrated circumference. Lower values reduce effective gearing; higher values increase it. Zwift controls Trainer Difficulty.');
    if(document.getElementById('scale-state').textContent==='Loading current setting…')
     set('scale-state','Live in circumference mode. Resets to 100% on service restart; pass-through and ERG are unchanged.');
+   renderRide(s.ride_gateway);
    set('wahoo-link',s.links.wahoo.state);set('wahoo-address',s.links.wahoo.address);
    for(const profile of ['kickr5','kickr6']){
     const link=s.links[profile];

@@ -120,27 +120,32 @@ async def serve(reader, writer, client):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def worker(sock, address, adapter, timeout):
+async def worker(sock, address, adapter, timeout, pair=False):
     from bleak import BleakClient, BleakScanner
     sock.setblocking(False)
     reader, writer = await asyncio.open_connection(sock=sock)
     client = None
+    phase = 'resolving adapter'
     try:
         async with asyncio.timeout(timeout):
             from .controllers import resolve_adapter
             adapter = await resolve_adapter(adapter)
+            phase = 'scanning for advertisement'
             device = await BleakScanner.find_device_by_address(address, timeout=timeout,
                                                                bluez={"adapter": adapter})
             if device is None:
-                raise RuntimeError("BLE trainer not found during scan")
+                raise RuntimeError("BLE device not found during scan")
             client = BleakClient(device, disconnected_callback=lambda _: writer.close(),
-                                 bluez={"adapter": adapter}, timeout=timeout)
+                                 bluez={"adapter": adapter}, timeout=timeout, **({"pair": True} if pair else {}))
+            phase = 'connecting and discovering services'
             await client.connect()
+        phase = 'serving GATT requests'
         await serve(reader, writer, client)
     except Exception as exc:
-        LOG.error("BLE upstream: %s: %s", type(exc).__name__, exc)
+        detail = f'{address} on {adapter}: {phase}: {type(exc).__name__}: {exc}'
+        LOG.error("BLE upstream: %s", detail)
         if not writer.is_closing():
-            writer.write(Packet(0, code=1, body=str(exc).encode()[:1024]).encode())
+            writer.write(Packet(0, code=1, body=detail.encode()[:1024]).encode())
             try:
                 await writer.drain()
             except (OSError, ConnectionError):
@@ -155,11 +160,11 @@ async def worker(sock, address, adapter, timeout):
 
 
 class BleWorker:
-    def __init__(self, address, adapter="hci0", timeout=35):
+    def __init__(self, address, adapter="hci0", timeout=35, pair=False):
         parent, child = socket.socketpair()
         try:
             self.process = subprocess.Popen([
-                sys.executable, "-m", "ftms56.ble", str(child.fileno()), address, adapter, str(timeout)
+                sys.executable, "-m", "ftms56.ble", str(child.fileno()), address, adapter, str(timeout), *(["--pair"] if pair else [])
             ], pass_fds=(child.fileno(),))
         except Exception:
             parent.close()
@@ -177,12 +182,12 @@ class BleWorker:
             self.process.wait(timeout=1)
 
 
-async def discover(timeout=8, adapter="hci0", power_only=False):
+async def discover(timeout=8, adapter="hci0", power_only=False, hrm_only=False):
     from bleak import BleakScanner
     from .controllers import resolve_adapter
     adapter = await resolve_adapter(adapter)
     devices = await BleakScanner.discover(timeout=timeout, return_adv=True,
-        service_uuids=(["00001818-0000-1000-8000-00805f9b34fb"] if power_only else
+        service_uuids=(["0000180d-0000-1000-8000-00805f9b34fb"] if hrm_only else ["00001818-0000-1000-8000-00805f9b34fb"] if power_only else
                        ["00001818-0000-1000-8000-00805f9b34fb", "00001826-0000-1000-8000-00805f9b34fb"]),
         bluez={"adapter": adapter})
     return [dict(name=a.local_name or d.name, address=d.address, rssi=a.rssi,
@@ -195,4 +200,4 @@ if __name__ == "__main__":
     # the baseline. IPC EOF owns graceful shutdown; SIGKILL remains a fallback.
     signal.signal(signal.SIGTERM, lambda *_: None)
     signal.signal(signal.SIGINT, lambda *_: None)
-    asyncio.run(worker(socket.socket(fileno=int(sys.argv[1])), sys.argv[2], sys.argv[3], float(sys.argv[4])))
+    asyncio.run(worker(socket.socket(fileno=int(sys.argv[1])), sys.argv[2], sys.argv[3], float(sys.argv[4]), pair="--pair" in sys.argv[5:]))

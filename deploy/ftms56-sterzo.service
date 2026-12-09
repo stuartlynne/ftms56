@@ -1,0 +1,12 @@
+[Unit]
+Description=FTMS56 experimental transparent Sterzo DIRCON relay
+After=bluetooth.service
+
+[Service]
+ExecStart=%h/.local/share/ftms56/venv/bin/python -m ftms56.sterzo_dircon --name STERZO --address E8:24:DB:2F:77:15 --adapter 3C:78:95:84:CC:B7 --status-file %h/.local/state/ftms56/sterzo-status.json
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

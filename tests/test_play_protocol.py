@@ -46,7 +46,7 @@ def test_independent_endpoints_forward_both_directions_without_sharing_sessions(
     assert app.decrypt(virtual.encrypt(b'\x15'))==b'\x15'
 
 
-def test_swap_preserves_unknown_fields_braking_navigation_and_release():
+def test_swap_preserves_unknown_fields_navigation_and_release():
     extra=bytes_field(40,b'opaque\x00\xff')
     message=b'\x07'+uint_field(1,1)+extra+uint_field(2,0)+uint_field(7,1)+uint_field(8,119)+uint_field(9,155)
     mapped=swap_buttons(message,'left',shift_field=7)
@@ -60,6 +60,26 @@ def test_swap_preserves_unknown_fields_braking_navigation_and_release():
         assert fields(pressed[1:])=={7:1,8:expected}
     assert swap_buttons(b'\x15','left')==b'\x15'
     with pytest.raises(ProtocolError):swap_buttons(b'\x07'+uint_field(8,0),'left',shift_field=7)
+
+
+@pytest.mark.parametrize('side,steering,braking', [('left',199,200), ('right',200,199)])
+def test_recorded_brake_direction_is_preserved_and_never_generates_shift(side,steering,braking):
+    mapper=ButtonMapper(side,threshold=50,release_threshold=30)
+    extra=uint_field(7,0)+uint_field(9,0)+bytes_field(40,b'opaque')
+    def sample(paddle,shoulder=1):
+        result=mapper.map(b'\x07'+uint_field(6,shoulder)+uint_field(8,paddle)+extra)
+        assert result.endswith(extra)
+        return fields(result[1:])
+    assert sample(steering)[6]==0
+    brake=sample(braking)
+    assert brake[6]==1 and brake[8]==braking and not mapper.pressed
+    # Even a small opposite-direction movement releases a held virtual shift.
+    sample(steering)
+    assert sample(2 if side=='left' else 1)[6]==1
+    # Brake takes priority over the opposing synthetic steering on this paddle.
+    both=sample(braking,shoulder=0)
+    assert both[6]==1 and both[8]==braking
+    assert sample(0)[8]==0
 
 
 @pytest.mark.parametrize('side,direction', [('left',-1), ('right',1)])

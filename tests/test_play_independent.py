@@ -469,7 +469,7 @@ def test_fast_release_at_two_cancels_pending_repeat_and_restores_normal_mode(mon
         monkeypatch.setattr(worker,'update_repeats',lambda current=None,now=None:
             Worker.update_repeats(worker,current,clock[0] if now is None else now))
         def send(magnitude):
-            wire=b'\x07'+uint_field(6,1)+uint_field(8,magnitude*2)
+            wire=b'\x07'+uint_field(6,1)+uint_field(8,2*magnitude-1 if magnitude else 0)
             side.publish_plain(ASYNC,side.map_buttons(wire))
             return fields(host.decrypt(chars[ASYNC].value)[1:])[6]
         assert not worker.fast_release
@@ -510,7 +510,7 @@ def test_cap_setting_and_raw_small_button_trace(monkeypatch,capsys):
         side.publish_plain(ASYNC,side.map_buttons(message))
         # Original small shift button now steers; it must not become a shift.
         assert fields(host.decrypt(chars[ASYNC].value)[1:])[6]==1
-        message=b'\x07'+uint_field(6,1)+uint_field(8,120)
+        message=b'\x07'+uint_field(6,1)+uint_field(8,119)
         side.publish_plain(ASYNC,side.map_buttons(message))
         with pytest.raises(ValueError,match='Release both'):
             await worker.control({'action':'max-auto-shifts','count':5})
@@ -531,7 +531,7 @@ def test_off_masks_held_notifications_after_release_without_extra_shift_events(m
         monkeypatch.setattr(worker,'update_repeats',lambda current=None,now=None:
             Worker.update_repeats(worker,current,clock[0] if now is None else now))
         def send(magnitude):
-            message=b'\x07'+uint_field(6,1)+uint_field(8,magnitude*2)+uint_field(9,50)
+            message=b'\x07'+uint_field(6,1)+uint_field(8,2*magnitude-1 if magnitude else 0)+uint_field(9,50)
             side.publish_plain(ASYNC,side.map_buttons(message))
             return fields(host.decrypt(chars[ASYNC].value)[1:])
         assert send(100)[6]==0
@@ -596,7 +596,7 @@ def test_classified_shift_publishes_only_committed_50ms_taps(monkeypatch,capsys,
         monkeypatch.setattr(worker,'update_repeats',lambda current=None,now=None:
             Worker.update_repeats(worker,current,clock[0] if now is None else now))
         def send(mag):
-            side.publish_plain(ASYNC,side.map_buttons(b'\x07'+uint_field(6,1)+uint_field(8,2*mag)+uint_field(9,77)))
+            side.publish_plain(ASYNC,side.map_buttons(b'\x07'+uint_field(6,1)+uint_field(8,2*mag-1 if mag else 0)+uint_field(9,77)))
         count=len(chars[ASYNC].messages);capsys.readouterr();send(100)
         for at in (.051,.451,.655):clock[0]=at;worker.update_repeats()
         assert fields(host.decrypt(chars[ASYNC].value)[1:])[6]==1  # provisional repeats stay off wire

@@ -1,0 +1,12 @@
+[Unit]
+Description=FTMS56 experimental FC82 Play controller gateway
+After=ftms56.service
+
+[Service]
+ExecStart=%h/.local/share/ftms56/venv/bin/python -m ftms56.ride_dircon --config %h/.config/ftms56/ride-gateway.json --status-file %h/.local/state/ftms56/ride-status.json
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

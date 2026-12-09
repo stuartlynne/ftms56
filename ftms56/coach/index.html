@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ftms56 Coach</title>
+<style>
+:root{color-scheme:light;--ink:#193739;--muted:#50686b;--line:#d0dfda;--accent:#126c58;--paper:#fffef9}
+*{box-sizing:border-box}body{margin:0;background:#edf2ed;color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+header{background:var(--ink);color:#f4fbf6;padding:24px max(24px,calc((100vw - 1120px)/2));display:flex;align-items:center;gap:18px}
+.mark{font-size:26px;font-weight:850;background:#c9e8aa;color:var(--ink);padding:6px 12px;border-radius:10px;letter-spacing:-2px}
+h1{font-size:25px;margin:0}header p{margin:0;color:#bdd4cd;font-size:14px}main{max-width:1168px;margin:auto;padding:30px 24px 60px}
+.intro{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:20px}.intro h2{font-size:28px;margin:0}
+.badge{font-size:13px;padding:5px 10px;border-radius:20px;background:#e9eee9;border:1px solid var(--line);white-space:nowrap}
+.grid{display:grid;grid-template-columns:1fr 1.45fr;gap:24px}.card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:26px;box-shadow:0 5px 20px #173d2c05}
+h2,h3,p{margin-top:0}h3{font-size:18px;margin-bottom:14px}.eyebrow{text-transform:uppercase;letter-spacing:1.5px;font-size:12px;font-weight:750;color:var(--muted)}
+.code{font:700 clamp(30px,4vw,44px)/1.3 ui-monospace,monospace;letter-spacing:3px;margin:8px 0 14px}.hint{font-size:14px;color:var(--muted)}
+button,input{font:inherit}button{border:1px solid var(--accent);border-radius:8px;padding:9px 14px;background:var(--accent);color:white;cursor:pointer;font-weight:600}
+button.secondary{background:transparent;color:var(--accent)}button:disabled{cursor:default;opacity:.55}button:focus-visible,input:focus-visible{outline:3px solid #a8cc68;outline-offset:3px}
+input{min-width:0;padding:10px 12px;border:1px solid #9eb6ac;border-radius:8px;background:white;width:100%;color:var(--ink)}
+label{display:block;font-size:14px;font-weight:650;margin-bottom:6px}.form-row{display:flex;gap:10px}.form-row input{flex:1}.form-row button{white-space:nowrap}
+.status{margin:20px 0 0;border-top:1px solid var(--line);padding-top:16px}.status p{margin:6px 0}.dot{display:inline-block;width:8px;height:8px;background:#8a9b92;border-radius:50%;margin-right:8px}
+.ready{background:var(--accent)}.wide{margin-top:24px}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse}th{text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted)}td,th{padding:14px 10px;border-bottom:1px solid var(--line)}td:first-child,th:first-child{padding-left:0}td:last-child,th:last-child{text-align:right;padding-right:0}
+td button{padding:5px 10px;font-size:13px}.mono{font-family:ui-monospace,monospace;white-space:nowrap}.empty{padding:22px 0;color:var(--muted);text-align:center}.notice{background:#e5eee1;border-left:4px solid #759e5e;padding:14px 18px;margin-top:24px;border-radius:0 8px 8px 0;font-size:14px}
+#message{min-height:24px;margin:14px 0;color:#8c352c;font-size:14px}footer{margin-top:22px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.metric{font:700 30px ui-monospace,monospace}.summary{display:flex;gap:32px}.summary p{margin:4px 0}.small{font-size:12px} @media(max-width:780px){.grid{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column}.form-row{flex-wrap:wrap}.card{padding:20px}header{padding:20px 24px}}
+</style>
+</head>
+<body>
+<header><div class="mark">56</div><div><h1>ftms56 <span style="font-weight:400">Coach</span></h1><p>Client connections &amp; workout archives</p></div></header>
+<main>
+<div class="intro"><h2>Your coaching desk</h2><span class="badge">Live trainer data · encrypted</span></div>
+<div class="grid">
+<section class="card"><div class="eyebrow">Your coach code</div><div class="code" id="coach-code">— — — —</div>
+<form id="coach-profile" style="margin-top:18px">
+<label for="coach-name">Coach Name:</label><input id="coach-name" name="name" maxlength="100" required autocomplete="name" style="width:100%;box-sizing:border-box;margin-bottom:12px">
+<label for="coach-email">Email:</label><input id="coach-email" name="email" type="email" maxlength="254" required autocomplete="email" style="width:100%;box-sizing:border-box;margin-bottom:12px">
+<label for="coach-phone">Phone: <span class="hint">(optional)</span></label><input id="coach-phone" name="phone" type="tel" maxlength="50" autocomplete="tel" style="width:100%;box-sizing:border-box;margin-bottom:12px">
+<button id="save-profile" type="submit" class="secondary">Save coach details</button>
+<p class="hint small">Name and email are required. These details are saved on this coach computer.</p>
+</form>
+<p class="hint" id="coach-help">Generate a code and reserve it in the directory. Your identity stays with this installation.</p>
+<button id="register" type="button">Generate coach code</button>
+<div class="status"><p><span class="dot" id="directory-dot"></span><span id="directory-status">Loading directory status…</span></p>
+<p class="hint" id="directory-url"></p><p class="hint" id="relay-status">Connecting to relay…</p></div></section>
+<section class="card"><h3>Add a client</h3><p class="hint">Each client gets a separate eight-digit code. Names stay on this coach computer.</p>
+<form id="add-client"><label for="client-name">Client name or label</label><div class="form-row"><input id="client-name" name="name" maxlength="100" required placeholder="e.g. Stuart · test bike" autocomplete="off"><button type="submit">Add client</button></div></form>
+<div class="status summary"><div><div class="metric" id="client-count">0</div><p class="hint">Active clients</p></div><div><div class="metric" id="event-count">0</div><p class="hint">Stored events</p></div></div>
+<p class="hint small" style="margin-top:16px">Send each client their combined code. Approve their device once when it first connects.</p></section>
+</div>
+<div id="message" role="status" aria-live="polite"></div>
+<section class="card"><h3>Client roster</h3><div class="table-wrap"><table><thead><tr><th>Client</th><th>Coach/client code</th><th>Status</th><th>Action</th></tr></thead><tbody id="clients"></tbody></table></div><div class="empty" id="empty">Add your first client to generate their code.</div></section>
+<section class="card wide"><h3>Live devices</h3><p class="hint">Trainer measurements at 1 Hz. Virtual gear labels are inferred; the ratio is confirmed by Zwift. Replay never replaces the live display.</p><div id="live-devices"></div></section>
+<section class="card wide"><h3>Recorded sessions</h3><p class="hint">The coach acknowledges events only after saving them. On reconnect, a client will resume after its last contiguous saved event.</p>
+<div class="table-wrap"><table><thead><tr><th>Client</th><th>Stream</th><th>Saved through</th><th>Samples</th><th>Download</th></tr></thead><tbody id="streams"></tbody></table></div><div class="empty" id="no-streams">No data streams yet.</div></section>
+<div class="notice"><strong>When the coach is offline:</strong> the client will keep a bounded local backlog and replay it when the coach returns. Cloudflare forwards connections; it does not buffer workouts. Encrypted trainer samples are recorded and replayed from the local queue. CSV download is available; FIT export and explicit workout boundaries are still to come. Each bridge run starts a new recording session.</div>
+<footer id="storage"></footer>
+</main>
+<script nonce="__NONCE__">
+let csrf='', busy=false, profileLoaded=false;
+const $=id=>document.getElementById(id);
+function cell(row,text,cls=''){const td=document.createElement('td');td.textContent=text;if(cls)td.className=cls;row.append(td);return td;}
+async function refresh(){
+ const response=await fetch('/api/state');if(!response.ok)throw new Error('Cannot read coach state');const state=await response.json();csrf=state.csrf;
+ if(!profileLoaded&&state.profile){$('coach-name').value=state.profile.name;$('coach-email').value=state.profile.email;$('coach-phone').value=state.profile.phone;profileLoaded=true;}
+ $('save-profile').disabled=busy;
+ const coach=state.coach;$('coach-code').textContent=coach?coach.code:'— — — —';
+ $('register').textContent=coach?.registered?'Code registered':coach?'Retry registration':'Generate coach code';
+ $('register').disabled=busy||Boolean(coach?.registered)||!state.registration_available;
+ $('directory-status').textContent=coach?.registered?'Coach code registered':state.registration_available?'Ready to register':'Registration credential needed';
+ $('directory-dot').classList.toggle('ready',Boolean(coach?.registered));$('directory-url').textContent=state.directory;
+ $('coach-help').textContent=coach?.registered?'Give this coach code and the appropriate client code to each athlete.':coach?'This code is saved locally but has not been reserved yet. Retry when the directory is available.':'Generate a code and reserve it in the directory. Your identity stays with this installation.';
+ $('client-count').textContent=state.clients.filter(c=>c.active).length;$('event-count').textContent=state.streams.reduce((n,s)=>n+s.event_count,0);
+ $('relay-status').textContent=state.links.status;
+ $('clients').replaceChildren();for(const client of state.clients){
+  const row=document.createElement('tr');cell(row,client.name);
+  const combined=coach?.registered?coach.code+'-'+client.code:null;
+  const codeCell=cell(row,combined||client.code,'mono');
+  const copy=document.createElement('button');copy.type='button';copy.className='secondary';copy.style.marginLeft='8px';copy.textContent='⧉';copy.title='Copy coach/client code';copy.setAttribute('aria-label','Copy connection code for '+client.name);copy.disabled=!combined;
+  copy.onclick=async()=>{try{await navigator.clipboard.writeText(combined);$('message').textContent='Copied '+combined;}catch{const input=document.createElement('textarea');input.value=combined;document.body.append(input);input.select();const copied=document.execCommand('copy');input.remove();$('message').textContent=copied?'Copied '+combined:'Select and copy '+combined;}};codeCell.append(copy);
+  const pending=state.links.pending.find(p=>p.client_code===client.code),link=state.links.clients.find(p=>p.client_code===client.code);
+  cell(row,!client.active?'Disabled':link?.ok?'OK · '+link.heartbeat_age_s+' s ago':link?'Checking heartbeat':pending?'Approval needed':client.public_key?'Offline':'Waiting for first connection');
+  const actions=cell(row,'');function button(label,path,body){const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=label;b.disabled=busy;b.style.marginLeft='6px';b.onclick=()=>act(path,body);actions.append(b);}
+  if(pending)button('Approve','/api/clients/approve',{connection_id:pending.connection_id});
+  if(client.public_key)button('Reset pairing','/api/clients/reset-pairing',{code:client.code});
+  button(client.active?'Disable':'Enable','/api/clients/active',{code:client.code,active:!client.active});$('clients').append(row);
+ }
+ $('empty').hidden=state.clients.length>0;$('streams').replaceChildren();for(const stream of state.streams){const row=document.createElement('tr');cell(row,state.clients.find(c=>c.code===stream.client_code)?.name||stream.client_code);cell(row,stream.stream_id.slice(0,8)+'…','mono');cell(row,stream.ack_seq,'mono');cell(row,String(stream.event_count));const download=document.createElement('a');download.textContent='CSV';download.href='/api/archive.csv?client='+encodeURIComponent(stream.client_code)+'&stream='+encodeURIComponent(stream.stream_id);cell(row,'').append(download);$('streams').append(row);}
+ $('live-devices').replaceChildren();
+ for(const peer of state.links.clients){
+  const panel=document.createElement('div');panel.style.cssText='border-bottom:1px solid #d8e1e9;padding:12px 0';
+  const title=document.createElement('h3');title.textContent=state.clients.find(c=>c.code===peer.client_code)?.name||peer.client_code;panel.append(title);
+  const sample=peer.live,ftms=sample?.devices.ftms,shift=sample?.devices.vshifters;
+  const format=(v,digits=0)=>v===null||v===undefined?'—':Number(v).toFixed(digits);
+  const trainer=document.createElement('p');trainer.style.cssText='font-size:24px;font-weight:600';trainer.textContent=ftms?`FTMS · ${format(ftms.power_w)} W · ${format(ftms.cadence_rpm)} rpm · ${format(ftms.speed_mps===null?null:ftms.speed_mps*3.6,1)} km/h`:'FTMS · waiting for fresh trainer data';panel.append(trainer);
+  const gear=document.createElement('p');gear.style.fontSize='20px';gear.textContent=shift?`vshifters · Gear ${shift.label||'—'} · Ratio ${format(shift.ratio,4)}${shift.gear_range?' · '+shift.gear_range:''}`:'vshifters · waiting for data';panel.append(gear);
+  const note=document.createElement('p');note.className='hint';note.textContent=peer.data_encrypted?(sample?'Encrypted · received '+peer.sample_age_s+' s ago':'Encrypted · no fresh sample'):'Client update needed for encrypted trainer data';panel.append(note);$('live-devices').append(panel);
+ }
+ if(!state.links.clients.length)$('live-devices').textContent='No clients connected.';
+ $('no-streams').hidden=state.streams.length>0;$('storage').textContent='Local state: '+state.state_dir+' · GUI and receiver run independently of your trainer bridge.';
+}
+async function act(path,data){if(busy)return false;busy=true;$('message').textContent='';document.querySelectorAll('button').forEach(b=>b.disabled=true);let ok=false;
+ try{const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Coach-CSRF':csrf},body:JSON.stringify(data)});const result=await response.json();if(!response.ok)throw new Error(result.error||'Operation failed');ok=true;}
+ catch(error){$('message').textContent=error.message;}finally{busy=false;await refresh().catch(error=>$('message').textContent=error.message);document.querySelector('#add-client button').disabled=false;}return ok;}
+async function saveProfile(){if(!$('coach-profile').reportValidity())return false;const ok=await act('/api/coach/profile',{name:$('coach-name').value,email:$('coach-email').value,phone:$('coach-phone').value});if(ok)$('message').textContent='Coach details saved.';return ok;}
+$('coach-profile').onsubmit=async event=>{event.preventDefault();await saveProfile();};
+$('register').onclick=async()=>{if(await saveProfile())await act('/api/coach/register',{});};
+$('add-client').onsubmit=async event=>{event.preventDefault();if(await act('/api/clients',{name:$('client-name').value})){$('client-name').value='';$('client-name').focus();}};
+refresh().catch(error=>$('message').textContent=error.message);setInterval(()=>{if(!busy)refresh().catch(error=>$('message').textContent=error.message);},1000);
+</script>
+</body></html>

@@ -16,10 +16,13 @@ def collect(adapter="hci0", timeout=5, kind="trainers"):
     from .avahi import discover
     devices, errors = [], []
     try:
-        for row in ([] if kind == "power" else discover(timeout)):
+        for row in ([] if kind in ("power", "hrm") else discover(timeout)):
             devices.append(dict(id=f"tcp:{row['address']}:{row['port']}", transport="tcp",
                                 name=row["name"], address=row["address"], port=row["port"],
-                                serial=row["txt"].get("serial-number"), available=True))
+                                serial=row["txt"].get("serial-number"), available=True,
+                                trainer_candidate=(not row["txt"].get("ble-service-uuids") or
+                                                   "1826" in row["txt"]["ble-service-uuids"].lower() or
+                                                   "kickr" in row["name"].lower())))
     except (OSError, RuntimeError, ValueError) as exc:
         errors.append(f"DIRCON discovery: {exc}")
     try:
@@ -27,7 +30,7 @@ def collect(adapter="hci0", timeout=5, kind="trainers"):
         if int(version("bleak").split(".")[0]) < 3:
             raise RuntimeError("install the optional BLE dependencies with install.py --ble")
         from .ble import discover as discover_ble
-        rows = asyncio.run(discover_ble(timeout, adapter, power_only=True)) if kind == "power" else asyncio.run(discover_ble(timeout, adapter))
+        rows = asyncio.run(discover_ble(timeout, adapter, hrm_only=True)) if kind == "hrm" else (asyncio.run(discover_ble(timeout, adapter, power_only=True)) if kind == "power" else asyncio.run(discover_ble(timeout, adapter)))
         for row in rows:
             address = row["address"].upper()
             devices.append(dict(id=f"ble:{adapter}:{address}", transport="ble", name=row["name"] or address,

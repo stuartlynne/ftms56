@@ -16,7 +16,7 @@ import struct
 import tempfile
 import time
 from uuid import UUID
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 
 from . import __version__
 from .avahi import Publisher, SERVICE
@@ -30,6 +30,10 @@ from .protocol import (
     CYCLING_POWER, POWER_DATA, WAHOO_CONTROL, wahoo_circumference,
 )
 from .telemetry import Telemetry
+from .heart_rate import HeartConnection, heart_rate, bike_with_heart_rate
+from .sensor_events import SensorEvents
+from .sensor_dircon import SensorProfile
+from .protocol import HEART_RATE, HEART_DATA
 from .power import MeterConnection, PowerMux, bike_with_power, cycling_with_power
 from .zwift import State, riding_data
 from .shift_prediction import ShiftPrediction
@@ -56,6 +60,15 @@ class Config:
     power_meter_name: str | None = None
     power_meter_adapter: str | None = None
     power_primary: str = "trainer"
+    hrm_address: str | None = None
+    hrm_name: str | None = None
+    hrm_adapter: str | None = None
+    hrm_pair: bool = False
+    sensor_dircon: bool = True
+    power_dircon_port: int = 36871
+    hrm_dircon_port: int = 36872
+    power_dircon_name: str = "vPowerMeter"
+    hrm_dircon_name: str = "vHRM"
     backup_ble_address: str | None = None
     backup_trainer_host: str | None = None
     backup_trainer_port: int = 36866
@@ -85,6 +98,8 @@ class Config:
     heartbeat_interval: float = 10
     trace: str | None = None
     play_proxy_config: str | None = None
+    ride_gateway_config: str | None = None
+    ride_gateway_status: str | None = None
 
     def __post_init__(self):
         # Do hostname lookup once in the CLI, never inside the service loop.
@@ -103,6 +118,17 @@ class Config:
                 raise ValueError("backup BLE address must be a Bluetooth MAC address")
         if not 0 < self.backup_trainer_port <= 65535:
             raise ValueError("backup trainer port must be within 1..65535")
+        if type(self.sensor_dircon) is not bool:
+            raise ValueError("sensor_dircon must be boolean")
+        for name in (self.power_dircon_name, self.hrm_dircon_name):
+            if not isinstance(name, str) or not name.strip() or len(name.encode()) > 63 or any(ord(c) < 32 for c in name):
+                raise ValueError("sensor DIRCON names must be nonempty, at most 63 UTF-8 bytes, without control characters")
+        if type(self.hrm_pair) is not bool:
+            raise ValueError("hrm_pair must be boolean")
+        if self.hrm_address:
+            parts = self.hrm_address.split(":")
+            if len(parts) != 6 or any(len(p) != 2 for p in parts) or len(bytes.fromhex("".join(parts))) != 6:
+                raise ValueError("HRM must be a Bluetooth MAC address")
         if self.power_primary not in ("trainer", "meter"):
             raise ValueError("power primary must be trainer or meter")
         if self.power_primary == "meter" and not self.power_meter_address:
@@ -145,8 +171,8 @@ class Config:
             raise ValueError("trainer difficulty must be within 0..100 percent")
         if any(not math.isfinite(x) or x <= 0 for x in (self.request_timeout, self.heartbeat_interval)):
             raise ValueError("timeouts must be positive")
-        ports = [self.http_port, self.kickr6_port, self.kickr5_port]
-        if len(set(ports)) != 3 or not all(0 < x <= 65535 for x in [*ports, self.trainer_port]):
+        ports = [self.http_port, self.kickr6_port, self.kickr5_port, self.power_dircon_port, self.hrm_dircon_port]
+        if len(set(ports)) != len(ports) or not all(0 < x <= 65535 for x in [*ports, self.trainer_port]):
             raise ValueError("listener ports must be distinct and within 1..65535")
         if self.backup_trainer_host in ("127.0.0.1", self.bind) and self.backup_trainer_port in ports:
             raise ValueError("backup address would connect back to this bridge")
@@ -195,8 +221,18 @@ class Bridge:
     def __init__(self, config: Config, config_path=None):
         self.config = config
         self.config_path = Path(config_path).expanduser().resolve() if config_path else None
+        self.coaching = None
+        self.coaching_error = None
         self.discovery = TrainerDiscovery()
         self.power_discovery = TrainerDiscovery("power")
+        self.hrm_discovery = TrainerDiscovery("hrm")
+        self.hrm = None
+        self.sensor_events = SensorEvents()
+        self.sensor_endpoints = {}
+        self.sensor_clients = set()
+        self.sensor_errors = {}
+        self.sensor_retry_at = {}
+        self.sensor_shutdown = False
         self.controller_discovery = TrainerDiscovery("controllers")
         from .play_process import PlayProcess
         self.play_proxy = PlayProcess(config.play_proxy_config)
@@ -343,6 +379,11 @@ class Bridge:
                     sock.close()
                     raise
             self.event(f"HTTP on {self.config.bind}:{self.config.http_port}; connecting to trainer")
+            try:
+                self._coaching()
+            except (ValueError, OSError, RuntimeError) as exc:
+                self.coaching_error = "Could not load coach connection settings"
+                self.event(self.coaching_error, logging.WARNING)
             self._connect()
             if self.config_path and not self.redundant_endpoints():
                 self.discovery.start(self.config.ble_adapter)
@@ -396,6 +437,7 @@ class Bridge:
         self.selector.unregister(ch.sock)
         self.channels.remove(ch)
         ch.sock.close()
+        self.sensor_clients.discard(ch)
         if ch in self.clients:
             self.clients.remove(ch)
             self.queue = deque(r for r in self.queue if r.client is not ch)
@@ -585,6 +627,8 @@ class Bridge:
                 if profile == "kickr6" and not self.shifting_available:
                     continue
                 services = [u for u in self.services if u in (FTMS, bytes.fromhex("0000181800001000800000805f9b34fb"))]
+                if self.config.hrm_address and HEART_RATE not in services:
+                    services.append(HEART_RATE)
                 if profile == "kickr6":
                     services.append(ZWIFT)
                 uuids = ",".join("0x" + UUID(bytes=u).hex[4:8] if u[4:] == FTMS[4:] else str(UUID(bytes=u)) for u in services)
@@ -613,6 +657,15 @@ class Bridge:
                 sock.close()
             else:
                 self._register(sock, "http")
+            return
+        if listener.kind == "sensor-listener":
+            endpoint = self.sensor_endpoints.get(listener.profile)
+            if endpoint is None or sum(c.profile == listener.profile for c in self.sensor_clients) >= 8:
+                sock.close()
+                return
+            self._tcp_options(sock)
+            self.sensor_clients.add(self._register(sock, "sensor-client", listener.profile))
+            self.event(f"{endpoint['profile'].name} client connected from {address[0]}")
             return
         if self.pending_upstream is not None or not self.ready or (listener.profile == "kickr6" and not self.shifting_available) or (
                 self.active_profile is not None and self.active_profile != listener.profile) or len(self.clients) >= 4:
@@ -848,6 +901,19 @@ class Bridge:
                 raise ProtocolError("invalid subscription request")
             if packet.op == WRITE and not packet.value:
                 raise ProtocolError("empty characteristic write")
+            if self.config.hrm_address and uuid in (HEART_RATE, HEART_DATA):
+                if packet.op == CHARACTERISTICS and uuid == HEART_RATE:
+                    self._send(client, packet.reply(HEART_RATE + HEART_DATA + b"\x04"))
+                elif packet.op == SUBSCRIBE and uuid == HEART_DATA:
+                    if packet.value == b"\x01":
+                        client.subscriptions.add(uuid)
+                    else:
+                        client.subscriptions.discard(uuid)
+                    # Never replay a cached RR packet on subscribe.
+                    self._send(client, packet.reply())
+                else:
+                    self._send(client, packet.reply(code=UNSUPPORTED))
+                return
             if client.profile == "kickr6" and (uuid == ZWIFT or uuid in Z_CHARACTERISTICS):
                 self._local(client, packet)
                 return
@@ -963,6 +1029,10 @@ class Bridge:
             self._send(client, packet.reply(code=UNSUPPORTED))
 
     def _notify(self, uuid, value):
+        if uuid == BIKE_DATA and self.config.hrm_address:
+            value = bike_with_heart_rate(value, self.hrm.bpm(time.monotonic()) if self.hrm else None)
+        if value is None:
+            return
         for client in list(self.clients):
             if uuid in client.subscriptions:
                 try:
@@ -1016,6 +1086,8 @@ class Bridge:
                 private = r.client is None
                 if r.reply is not None:
                     self._finish()
+            if uuid == HEART_DATA and self.config.hrm_address:
+                return  # The selected strap owns the virtual HRS stream.
             if not private:
                 value = packet.value
                 if self.config.power_meter_address and self.selected_power(now)[0] == "meter":
@@ -1032,6 +1104,12 @@ class Bridge:
             raise ProtocolError("trainer response UUID does not match request")
         if r.client is not None and r.client.profile == "kickr6" and packet.op == DISCOVER and not packet.code:
             packet = Packet(packet.op, packet.seq, body=packet.body + ZWIFT)
+        if r.client is not None and not packet.code and self.config.hrm_address:
+            if packet.op == DISCOVER and HEART_RATE not in service_uuids(packet.body):
+                packet = Packet(packet.op, packet.seq, body=packet.body + HEART_RATE)
+            elif packet.op == READ and packet.uuid == FEATURES and len(packet.value) == 8:
+                features = int.from_bytes(packet.value[:4], "little") | (1 << 10)
+                packet = Packet(packet.op, packet.seq, body=FEATURES + features.to_bytes(4, "little") + packet.value[4:])
         r.reply = packet
         if packet.code or not (r.cp or r.wahoo) or r.indication is not None:
             self._finish()
@@ -1103,7 +1181,12 @@ class Bridge:
         from .power import cycling_power
         watts,_=cycling_power(data)
         self.power_mux.meter.observe(watts,now)
+        self._sensor_notify("power", data)
         self._trace("power-meter-in",Packet(NOTIFY,body=POWER_DATA+data))
+        meter = self.power_meter
+        self.sensor_events.append("power_meter", f"ble:{self.config.power_meter_address}",
+                                  meter.session if meter else None, POWER_DATA, data,
+                                  dict(power_w=watts, cadence_rpm=meter.cadence if meter else None), now)
 
     def _publish_selected_power(self, watts, now):
         bike=self.raw_bike if self.raw_bike_updated is not None and now-self.raw_bike_updated<=2.5 else None
@@ -1133,6 +1216,165 @@ class Bridge:
             if watts is not None and (changed or source=="meter" and new_sample):
                 self._publish_selected_power(watts,now)
 
+    def _close_sensor_endpoint(self, kind):
+        endpoint = self.sensor_endpoints.pop(kind, None)
+        if endpoint:
+            if endpoint['publisher']:
+                endpoint['publisher'].close()
+            self._drop(endpoint['listener'])
+            for client in list(self.sensor_clients):
+                if client.profile == kind:
+                    self._drop(client)
+
+    def _sync_sensor_endpoints(self, now):
+        # Sensor availability and clients do not depend on trainer readiness.
+        if self.sensor_shutdown:
+            return
+        import hashlib
+        for kind, address in (("power", self.config.power_meter_address), ("hrm", self.config.hrm_address)):
+            name, port = getattr(self.config, kind + '_dircon_name'), getattr(self.config, kind + '_dircon_port')
+            key = (address, name, port, self.config.bind, self.config.mdns)
+            endpoint = self.sensor_endpoints.get(kind)
+            enabled = self.config.sensor_dircon and bool(address)
+            if endpoint and (not enabled or endpoint['key'] != key):
+                self._close_sensor_endpoint(kind)
+                endpoint = None
+                self.sensor_retry_at[kind] = 0
+            if not enabled:
+                self.sensor_errors.pop(kind, None)
+                continue
+            if endpoint or now < self.sensor_retry_at.get(kind, 0):
+                continue
+            sock = None
+            publisher = None
+            try:
+                serial = self.config.name + '-' + kind + '-' + address.upper().replace(':', '')
+                profile = SensorProfile(kind, name, serial)
+                dual = self.config.bind == '0.0.0.0' and socket.has_dualstack_ipv6()
+                sock = socket.socket(socket.AF_INET6 if dual else socket.AF_INET)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if dual:
+                    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+                sock.bind(('::' if dual else self.config.bind, port))
+                sock.listen(8)
+                if self.config.mdns:
+                    mac = '-'.join(f'{x:02X}' for x in b'\x02' + hashlib.sha256(serial.encode()).digest()[:5])
+                    publisher = Publisher(name, SERVICE, port, [f'serial-number={serial}', f'mac-address={mac}',
+                                          'ble-service-uuids=0x' + UUID(bytes=profile.service).hex[4:8]])
+                listener = self._register(sock, 'sensor-listener', kind)
+                self.sensor_endpoints[kind] = dict(key=key, profile=profile, publisher=publisher, listener=listener)
+                self.sensor_errors.pop(kind, None)
+                self.event(f"{name} sensor DIRCON listening on port {port}")
+            except (OSError, RuntimeError, ValueError) as exc:
+                if sock:
+                    sock.close()
+                if publisher:
+                    publisher.close()
+                self.sensor_errors[kind] = str(exc)
+                self.sensor_retry_at[kind] = now + 10
+                self.event(f"{name} sensor DIRCON: {exc}", logging.WARNING)
+
+        for kind, endpoint in self.sensor_endpoints.items():
+            publisher = endpoint['publisher']
+            if publisher and now >= self.sensor_retry_at.get(kind, 0):
+                try:
+                    error = publisher.tick(now)
+                    if error:
+                        self.sensor_errors[kind] = error
+                    else:
+                        self.sensor_errors.pop(kind, None)
+                except (OSError, RuntimeError) as exc:
+                    self.sensor_errors[kind] = str(exc)
+                    self.sensor_retry_at[kind] = now + 10
+                    self.event(f"{kind} sensor advertisement: {exc}", logging.WARNING)
+
+    def _sensor_notify(self, kind, value):
+        endpoint = self.sensor_endpoints.get(kind)
+        if not endpoint:
+            return
+        uuid = endpoint['profile'].measurement
+        for client in list(self.sensor_clients):
+            if client.profile == kind and uuid in client.subscriptions:
+                try:
+                    self._send(client, Packet(NOTIFY, body=uuid + value))
+                except ProtocolError as exc:
+                    self.event(f"Dropping slow sensor client: {exc}", logging.WARNING)
+                    self._drop(client)
+
+    def sensor_dircon_status(self):
+        result = {}
+        for kind, address, sensor in (("power", self.config.power_meter_address, self.power_meter),
+                                      ("hrm", self.config.hrm_address, self.hrm)):
+            endpoint = self.sensor_endpoints.get(kind)
+            publisher = endpoint['publisher'] if endpoint else None
+            result[kind] = dict(name=getattr(self.config, kind+'_dircon_name'),
+                                port=getattr(self.config, kind+'_dircon_port'),
+                                enabled=self.config.sensor_dircon and bool(address),
+                                listening=endpoint is not None,
+                                advertised=bool(publisher and publisher.established),
+                                clients=sum(c.profile == kind for c in self.sensor_clients),
+                                source_connected=bool(sensor and sensor.ready),
+                                error=self.sensor_errors.get(kind))
+        return result
+
+    def hrm_status(self, now=None):
+        now = time.monotonic() if now is None else now
+        devices = {d["id"]: d for d in self.hrm_discovery.devices}
+        selected = None
+        if self.config.hrm_address:
+            adapter = self.config.hrm_adapter or self.config.ble_adapter
+            selected = f"ble:{adapter}:{self.config.hrm_address.upper()}"
+            devices.setdefault(selected, dict(id=selected, name=self.config.hrm_name or "Configured HRM",
+                                               address=self.config.hrm_address, adapter=adapter, available=False))
+        return dict(devices=list(devices.values()), selected_id=selected, pair=self.config.hrm_pair,
+                    reading=self.hrm.status(now) if self.hrm else None,
+                    scanning=self.hrm_discovery.process is not None, scanned=self.hrm_discovery.completed,
+                    errors=self.hrm_discovery.errors, persistent=self.config_path is not None)
+
+    def select_hrm(self, device_id, pair=False):
+        if type(pair) is not bool:
+            raise ValueError("pair must be boolean")
+        device = next((d for d in self.hrm_status()["devices"] if d["id"] == device_id), None)
+        if device_id is not None and device is None:
+            raise ValueError("Select a discovered heart rate monitor")
+        values = dict(hrm_address=device['address'] if device else None,
+                      hrm_name=device['name'] if device else None,
+                      hrm_adapter=device['adapter'] if device else None, hrm_pair=pair)
+        updated = replace(self.config, **values)
+        if self.config_path:
+            saved = json.loads(self.config_path.read_text())
+            saved.update(values)
+            self._save_config(saved)
+        if self.hrm:
+            self.hrm.close()
+            self.hrm = None
+        self.config = updated
+        if not device:
+            for client in self.clients:
+                client.subscriptions.discard(HEART_DATA)
+        if self.ready:
+            self._publish()
+        self.event("Heart rate monitor: " + (device['name'] if device else "disabled"))
+
+    def _hrm_measurement(self, data, now):
+        values = heart_rate(data)
+        self.sensor_events.append("hrm", f"ble:{self.config.hrm_address}",
+                                  self.hrm.session if self.hrm else None, HEART_DATA, data, values, now)
+        self._trace("hrm-in", Packet(NOTIFY, body=HEART_DATA + data))
+        self._notify(HEART_DATA, data)
+        self._sensor_notify("hrm", data)
+        # An HR-only continuation also updates clients when trainer data is idle.
+        bpm = self.hrm.bpm(now) if self.hrm else None
+        if bpm is not None:
+            self._notify(BIKE_DATA, bike_with_heart_rate(None, bpm))
+
+    def _tick_hrm(self, now):
+        if self.config.hrm_address and self.hrm is None:
+            self.hrm = HeartConnection(self.config.hrm_address, self.config.hrm_adapter or self.config.ble_adapter,
+                                       self._hrm_measurement, self.config.ble_connect_timeout, pair=self.config.hrm_pair)
+        if self.hrm:
+            self.hrm.tick(now)
+
     def current_trainer(self):
         if self.config.ble_address:
             address = self.config.ble_address.upper()
@@ -1156,6 +1398,8 @@ class Bridge:
     def trainer_selection(self):
         current = self.current_trainer()
         own_serials = {f"{self.config.name}-kickr5", f"{self.config.name}-kickr6", self.config.shifting_id}
+        own_serials.update(self.config.name + '-' + kind + '-' + address.upper().replace(':', '')
+                           for kind, address in (("power", self.config.power_meter_address), ("hrm", self.config.hrm_address)) if address)
         devices = {d["id"]: d for d in self.discovery.devices if d.get("serial") not in own_serials - {None} and d.get("trainer_candidate", True)}
         devices.setdefault(current["id"], current)
         backup = self.backup_trainer()
@@ -1305,7 +1549,10 @@ class Bridge:
                     physical_ratio=self.config.physical_ratio, trainer_mass_kg=self.config.trainer_mass_kg,
                     drivetrain=self.drivetrain(),
                     power_sources=self.power_status(now),
+                    heart_rate=self.hrm_status(now),
+                    sensor_dircon=self.sensor_dircon_status(),
                     controllers=self.controller_status(),
+                    ride_gateway=self.ride_gateway_status(),
                     shifting=dict(method=self.config.shift_mode,
                                   scale_percent=self.circumference_scale_percent,
                                   baseline_circumference_mm=self.config.shift_baseline_circumference * 1000,
@@ -1319,6 +1566,20 @@ class Bridge:
                     services=[str(UUID(bytes=u)) for u in self.services],
                     feature_hex=self.feature_value.hex(), events=list(self.events),
                     mdns=[dict(name=p.command[1], established=p.established) for p in self.publishers])
+
+    def ride_gateway_status(self):
+        from .ride_settings import snapshot
+        try:
+            return snapshot(self.config.ride_gateway_config, self.config.ride_gateway_status)
+        except (ValueError, OSError) as exc:
+            return dict(configured=bool(self.config.ride_gateway_config), available=False, error=str(exc))
+
+    def _coaching(self):
+        if self.coaching is None:
+            from .remote_client import RemoteClients
+            path = self.config_path.with_name(self.config_path.stem + "-coaches.json") if self.config_path else None
+            self.coaching = RemoteClients(path)
+        return self.coaching
 
     def _http(self, ch, data):
         ch.incoming.extend(data)
@@ -1350,7 +1611,7 @@ class Bridge:
         if len(raw_body) < length:
             return
         code, mime = "200 OK", "text/html; charset=utf-8"
-        if method == b"POST" and path in (b"/api/difficulty", b"/api/circumference-scale", b"/api/drivetrain", b"/api/power/scan", b"/api/power/select", b"/api/controllers/scan", b"/api/controllers/control", b"/api/trainers/scan", b"/api/trainers/select"):
+        if method == b"POST" and path in (b"/api/ride-gateway", b"/api/coaching", b"/api/difficulty", b"/api/circumference-scale", b"/api/drivetrain", b"/api/power/scan", b"/api/power/select", b"/api/hrm/scan", b"/api/hrm/select", b"/api/controllers/scan", b"/api/controllers/control", b"/api/trainers/scan", b"/api/trainers/select"):
             mime = "application/json"
             origin = headers.get(b"origin")
             if origin and urlsplit(origin).netloc.lower() != headers.get(b"host", "").lower():
@@ -1360,7 +1621,18 @@ class Bridge:
             else:
                 try:
                     settings = json.loads(raw_body[:length])
-                    if path == b"/api/controllers/control":
+                    if path == b"/api/coaching":
+                        if not isinstance(settings, dict):
+                            raise ValueError("Expected a coaching command object")
+                        self._coaching().action(settings)
+                        body = json.dumps(self.coaching.snapshot()).encode()
+                    elif path == b"/api/ride-gateway":
+                        if not isinstance(settings, dict) or set(settings) != {"mode"}:
+                            raise ValueError("Expected an object containing mode")
+                        from .ride_settings import save_mode
+                        body = json.dumps(save_mode(self.config.ride_gateway_config,
+                            self.config.ride_gateway_status, settings['mode'])).encode()
+                    elif path == b"/api/controllers/control":
                         repeat_command=(isinstance(settings,dict) and set(settings)=={"action","rate"} and
                                         settings["action"]=="repeat" and type(settings["rate"]) is int and settings["rate"] in (0,5,6,7,8,9))
                         delay_command=(isinstance(settings,dict) and set(settings)=={"action","delay_ms"} and
@@ -1408,6 +1680,20 @@ class Bridge:
                             raise RuntimeError("Wait for the current Bluetooth scan to finish")
                         self.controller_discovery.start(self.config.ble_adapter)
                         body = json.dumps(self.controller_status()).encode()
+                    elif path == b"/api/hrm/scan":
+                        if settings != {}:
+                            raise ValueError("Expected an empty object")
+                        if self.clients:
+                            raise RuntimeError("Disconnect Zwift before scanning for HRMs")
+                        if any(d.process for d in (self.discovery, self.power_discovery, self.controller_discovery)):
+                            raise RuntimeError("Wait for the current Bluetooth scan to finish")
+                        self.hrm_discovery.start(self.config.hrm_adapter or self.config.ble_adapter)
+                        body = json.dumps(self.hrm_status()).encode()
+                    elif path == b"/api/hrm/select":
+                        if not isinstance(settings, dict) or set(settings) != {"id", "pair"}:
+                            raise ValueError("Expected id and pair")
+                        self.select_hrm(settings["id"], settings["pair"])
+                        body = json.dumps(self.hrm_status()).encode()
                     elif path == b"/api/power/scan":
                         if settings != {}:
                             raise ValueError("Expected an empty object")
@@ -1454,8 +1740,25 @@ class Bridge:
             code, body = "405 Method Not Allowed", b"Method not allowed\n"
         elif path == b"/":
             body = self.html
+        elif path == b"/coaching":
+            body = importlib.resources.files("ftms56").joinpath("remote.html").read_bytes()
+        elif path == b"/api/coaching":
+            state = self.coaching.snapshot() if self.coaching else dict(connections=[], error=self.coaching_error)
+            mime, body = "application/json", json.dumps(state).encode()
         elif path == b"/api/shift-status":
             mime, body = "application/json", json.dumps(dict(self.shift_diagnostics.status(),local=self.local_shift_display)).encode()
+        elif path.split(b"?", 1)[0] == b"/api/sensor-events":
+            mime = "application/json"
+            try:
+                query = parse_qs(urlsplit(path.decode('ascii')).query, keep_blank_values=True)
+                if set(query) - {"epoch", "after", "limit"} or any(len(v) != 1 for v in query.values()):
+                    raise ValueError("Invalid sensor event query")
+                args = {k: v[0] for k, v in query.items()}
+                if 'limit' in args:
+                    args['limit'] = int(args['limit'])
+                body = json.dumps(self.sensor_events.read(**args)).encode()
+            except (ValueError, UnicodeError) as exc:
+                code, body = "400 Bad Request", json.dumps(dict(error=str(exc))).encode()
         elif path == b"/api/status":
             mime, body = "application/json", json.dumps(self.status()).encode()
         elif path == b"/healthz":
@@ -1496,7 +1799,15 @@ class Bridge:
         for packet in packets:
             if ch not in self.channels:
                 break
-            if ch is self.upstream:
+            if ch.kind == "sensor-client":
+                endpoint = self.sensor_endpoints.get(ch.profile)
+                if endpoint is None:
+                    self._drop(ch)
+                    break
+                sensor = self.power_meter if ch.profile == 'power' else self.hrm
+                reply = endpoint['profile'].request(packet, ch.subscriptions, sensor)
+                self._send(ch, reply)
+            elif ch is self.upstream:
                 if self.redundant_endpoints() and packet.op == 0:
                     from .redundancy import READY, STATUS
                     if packet.body.startswith(STATUS) and not packet.code:
@@ -1618,8 +1929,8 @@ class Bridge:
         self._sync_play_pipe()
         if self.prediction.pending:
             timeout=min(timeout,max(0,self.prediction.pending[0]["time"]+self.prediction.timeout-time.monotonic()))
-        if self.config.power_meter_address:
-            timeout = min(timeout, .05)
+        if self.config.power_meter_address or self.config.hrm_address:
+            timeout = min(timeout, .02)
         for key, mask in self.selector.select(timeout):
             if self.stopping:
                 return
@@ -1653,9 +1964,14 @@ class Bridge:
         try:
             self.discovery.tick(now)
             self.power_discovery.tick(now)
+            self.hrm_discovery.tick(now)
             self.controller_discovery.tick(now)
             self._tick_play(now)
             self._tick_power(now)
+            self._tick_hrm(now)
+            self._sync_sensor_endpoints(now)
+            if self.coaching:
+                self.coaching.publish(self, now)
             if self.discovery.completed and not self.backup_discovery_checked and not self.clients and not self.pending_upstream:
                 self.backup_discovery_checked = True
                 if not self.redundant_endpoints():
@@ -1693,7 +2009,7 @@ class Bridge:
             for ch in list(self.channels):
                 if ch.kind == "http" and now - ch.opened > 5:
                     self._drop(ch)
-                elif ch.kind == "client" and ch.partial_since is not None and now - ch.partial_since > 5:
+                elif ch.kind in ("client", "sensor-client") and ch.partial_since is not None and now - ch.partial_since > 5:
                     self._drop(ch)
             self._pump(now)
         except (OSError, ProtocolError, ValueError) as exc:
@@ -1705,6 +2021,7 @@ class Bridge:
             while not self.stopping:
                 self.step()
         finally:
+            self.sensor_shutdown = True
             # On a normal service stop, drain a baseline write before closing.
             # A network failure or abrupt process death cannot guarantee restoration.
             if (self.config.shift_mode == "circumference" and self.ready and
@@ -1729,10 +2046,20 @@ class Bridge:
             self.close()
 
     def close(self):
+        if self.coaching:
+            self.coaching.close()
+            self.coaching = None
         self.shift_diagnostics.stop()
         self.stopping = True
+        self.sensor_shutdown = True
+        for kind in list(self.sensor_endpoints):
+            self._close_sensor_endpoint(kind)
         self.discovery.close()
         self.power_discovery.close()
+        self.hrm_discovery.close()
+        if self.hrm:
+            self.hrm.close()
+            self.hrm = None
         self.controller_discovery.close()
         self.play_proxy.close()
         if self.power_meter:

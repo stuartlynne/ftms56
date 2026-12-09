@@ -4,6 +4,19 @@ An experimental Linux bridge that adds Zwift virtual shifting to a Wahoo KICKR5.
 the trainer over Bluetooth LE or Wahoo Direct Connect and presents a shifting-capable
 trainer to Zwift over the local network.
 
+An independent [coach application](docs/coach-app.md) now provides a separate
+web GUI for coach registration, combined client-code copying and live connection status. Run it with
+`python3 -m ftms56.coach` and open `http://localhost:36868`. Encrypted trainer telemetry, offline replay and CSV download are implemented;
+FIT export and explicit workout boundaries remain planned. The bridge GUI now includes a **Remote coach
+connections** section: paste one `coach_code-client_code` per coach. Install
+`.[remote]` for encrypted trainer data and five-second heartbeats. A standalone test
+client also runs with `python3 -m ftms56.remote_client`; see the coach setup guide.
+
+Optional [read-only MCP services](docs/mcp.md) expose client live data and coach
+recordings to agents and scripts. They run independently at `/_mcp` on loopback
+ports 36869 (client) and 36870 (coach), or over stdio. Install the `mcp` extra in a
+separate virtual environment.
+
 ```text
 Zwift + Play/Click/Ride controllers
                  |
@@ -557,3 +570,23 @@ the physical buzz duration has not been measured.
 The [controller proxy plan and evidence](docs/controller-proxy-plan.md) includes
 protocol references and outstanding validation. `controllers-discover` remains a
 passive diagnostic unless `--inspect` is explicitly requested.
+
+BLE heart-rate straps can be selected in the GUI's **Heart rate monitor** section.
+The bridge supplies bpm through FTMS and original bpm/RR packets through a Heart
+Rate service on its DIRCON endpoint. The read-only MCP companion exposes separate
+HRM and power-meter event streams for dashboards, without another BLE connection.
+See [HRM setup, Zwift test and dashboard integration](docs/heart-rate.md).
+
+Configured sensors also get independent DIRCON advertisements: `vPowerMeter`
+(port 36871) and `vHRM` (36872), with configurable names. These serve original
+sensor measurements alongside the combined trainer, using the same BLE links.
+
+An experimental [native Play DIRCON transport](docs/play-dircon.md) offers separate
+left/right TCP endpoints using the existing Play protocol. Zwift did not list
+these native endpoints as controls in our tests. The FC82 gateway in the same
+guide translates their inputs into **KICKR BIKE PRO 0056**, which Zwift accepted.
+Its combined mode provides power, cadence, heart rate, resistance, virtual
+shifting and Play controls through one DIRCON device. The GUI selects controls
+only or combined mode when the gateway is configured. This has passed interactive
+ride testing; sustained reliability remains to be tested. BLE remains the default
+virtual-controller transport for existing configurations.

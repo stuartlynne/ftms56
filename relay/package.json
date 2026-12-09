@@ -1,0 +1,20 @@
+{
+  "name": "ftms56-relay",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --ip 127.0.0.1 --infer-origin-from-routes=false",
+    "check": "tsc --noEmit",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "deploy": "wrangler deploy",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261207.1",
+    "node": "22.23.5",
+    "typescript": "7.0.2",
+    "wrangler": "4.172.0",
+    "ws": "8.23.1"
+  }
+}
