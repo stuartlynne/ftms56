@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="340" viewBox="0 0 1080 340" role="img" aria-labelledby="title desc">
+<title id="title">FTMS56: connect once, share your training</title>
+<desc id="desc">Training equipment connects to a dedicated FTMS56 sensor hub. The hub provides virtual devices to local applications and an optional encrypted link to a coach.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8" fill="none" stroke="#126c58" stroke-width="1.5"/></marker></defs>
+<rect width="1080" height="340" rx="20" fill="#edf2ed"/>
+<g font-family="Arial, Helvetica, sans-serif" fill="#193739">
+<text x="32" y="47" font-size="25" font-weight="700">Connect once. Share your training.</text>
+<rect x="32" y="82" width="282" height="176" rx="14" fill="#fffef9" stroke="#c5d8ce"/>
+<text x="54" y="114" font-size="13" font-weight="700" fill="#50686b">YOUR EQUIPMENT</text>
+<text x="54" y="148" font-size="20" font-weight="700">Trainer + sensors</text>
+<text x="54" y="179" font-size="16">Power · heart rate · muscle oxygen</text>
+<text x="54" y="206" font-size="16">Shifting and steering controls</text>
+<text x="54" y="237" font-size="14" fill="#50686b">Bluetooth LE / Direct Connect</text>
+<path d="M326 170 H375" fill="none" stroke="#126c58" stroke-width="3" marker-end="url(#arrow)"/>
+<rect x="390" y="82" width="266" height="176" rx="14" fill="#193739"/>
+<rect x="412" y="102" width="52" height="40" rx="8" fill="#c9e8aa"/>
+<text x="438" y="131" text-anchor="middle" font-size="29" font-weight="700">56</text>
+<text x="480" y="129" font-size="24" font-weight="700" fill="#fffef9">ftms56</text>
+<text x="412" y="175" font-size="22" font-weight="700" fill="#fffef9">Your sensor hub</text>
+<text x="412" y="207" font-size="16" fill="#d9e9e2">Dedicated to staying connected</text>
+<text x="412" y="237" font-size="14" fill="#d9e9e2">Managed in your web browser</text>
+<path d="M668 170 H717" fill="none" stroke="#126c58" stroke-width="3" marker-end="url(#arrow)"/>
+<rect x="732" y="82" width="316" height="176" rx="14" fill="#fffef9" stroke="#c5d8ce"/>
+<text x="754" y="114" font-size="13" font-weight="700" fill="#50686b">YOUR APPS AND YOUR COACH</text>
+<text x="754" y="148" font-size="20" font-weight="700">Ride. Analyse. Connect.</text>
+<text x="754" y="179" font-size="16">Virtual devices for local apps</text>
+<text x="754" y="206" font-size="16">Optional remote coaching link</text>
+<text x="754" y="237" font-size="14" fill="#50686b">Live readings and saved sessions</text>
+<text x="540" y="307" text-anchor="middle" font-size="17" fill="#50686b">Less pairing friction. More useful data. Equipment you already own.</text>
+</g></svg>

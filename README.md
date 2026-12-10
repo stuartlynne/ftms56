@@ -164,7 +164,7 @@ Start with the equipment you have and the part that would help most: virtual
 shifting, shared sensor access, a dashboard alongside Zwift, or an initial
 remote coaching session.
 
-- [Installation and configuration](README.md#install)
+- [Installation and configuration](README-Details.md#install)
 - [Coach application setup](docs/coach-app.md)
 - [Current remote data support](docs/remote-trainer-data.md)
 - [Detailed athlete and coach diagrams](ftms-graphic1.md)
