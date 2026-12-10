@@ -32,6 +32,7 @@ from .protocol import (
 from .telemetry import Telemetry
 from .heart_rate import HeartConnection, heart_rate, bike_with_heart_rate
 from .moxy import MoxyConnection, moxy_data, MOXY_DATA
+from . import virtual_devices
 from .sensor_events import SensorEvents
 from .sensor_dircon import SensorProfile
 from .protocol import HEART_RATE, HEART_DATA
@@ -640,7 +641,7 @@ class Bridge:
         self._unpublish()
         try:
             for profile, port in [("kickr5", self.config.kickr5_port), ("kickr6", self.config.kickr6_port)]:
-                if profile == "kickr5" and self.config.hide_kickr5:
+                if profile == "kickr5" and self.config.hide_kickr5 and virtual_devices.read()["trainer"] is None:
                     continue
                 if profile == "kickr6" and not self.shifting_available:
                     continue
@@ -659,6 +660,7 @@ class Bridge:
                 self.publishers.append(Publisher(display_name, SERVICE, port,
                                                   [f"serial-number={identity_override or self.config.name + '-' + profile}",
                                                    f"mac-address={mac}", f"ble-service-uuids={uuids}"]))
+                self.publishers[-1].device_key = profile
             self.publishers.append(Publisher(f"{self.config.name} status", "_http._tcp", self.config.http_port, ["path=/"]))
         except RuntimeError as exc:
             self.event(str(exc), logging.ERROR)
@@ -1629,6 +1631,7 @@ class Bridge:
                     power_sources=self.power_status(now),
                     heart_rate=self.hrm_status(now),
                     moxy=self.moxy_status(now),
+                    virtual_devices=virtual_devices.read(),
                     sensor_dircon=self.sensor_dircon_status(),
                     controllers=self.controller_status(),
                     ride_gateway=self.ride_gateway_status(),
@@ -1690,7 +1693,7 @@ class Bridge:
         if len(raw_body) < length:
             return
         code, mime = "200 OK", "text/html; charset=utf-8"
-        if method == b"POST" and path in (b"/api/ride-gateway", b"/api/coaching", b"/api/difficulty", b"/api/circumference-scale", b"/api/drivetrain", b"/api/power/scan", b"/api/power/select", b"/api/hrm/scan", b"/api/hrm/select", b"/api/moxy/scan", b"/api/moxy/select", b"/api/controllers/scan", b"/api/controllers/control", b"/api/trainers/scan", b"/api/trainers/select"):
+        if method == b"POST" and path in (b"/api/virtual-devices", b"/api/ride-gateway", b"/api/coaching", b"/api/difficulty", b"/api/circumference-scale", b"/api/drivetrain", b"/api/power/scan", b"/api/power/select", b"/api/hrm/scan", b"/api/hrm/select", b"/api/moxy/scan", b"/api/moxy/select", b"/api/controllers/scan", b"/api/controllers/control", b"/api/trainers/scan", b"/api/trainers/select"):
             mime = "application/json"
             origin = headers.get(b"origin")
             if origin and urlsplit(origin).netloc.lower() != headers.get(b"host", "").lower():
@@ -1704,7 +1707,14 @@ class Bridge:
                             (self.discovery, self.power_discovery, self.hrm_discovery,
                              self.moxy_discovery, self.controller_discovery)):
                         raise RuntimeError("Wait for the current Bluetooth scan to finish")
-                    if path == b"/api/coaching":
+                    if path == b"/api/virtual-devices":
+                        if self.clients or self.sensor_clients or self.ride_gateway_status().get("clients"):
+                            raise RuntimeError("Disconnect applications before changing virtual devices")
+                        from .virtual_devices import save
+                        body = json.dumps(save(settings)).encode()
+                        if self.ready:
+                            self._publish()
+                    elif path == b"/api/coaching":
                         if not isinstance(settings, dict):
                             raise ValueError("Expected a coaching command object")
                         self._coaching().action(settings)

@@ -5,36 +5,38 @@
 <title>ftms56 · Trainer bridge</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%23101720%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke-width%3D%226%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20stroke%3D%22%23edf1f6%22%20d%3D%22M28%2017H14L12%2031h9a8%208%200%200%201%200%2016h-9%22%2F%3E%3Cpath%20stroke%3D%22%2392caff%22%20d%3D%22M51%2017h-5c-8%200-10%208-10%2016v6a8%208%200%201%200%208-8h-8%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E">
 <style>
- :root{color-scheme:dark;font:16px system-ui;background:#101720;color:#edf1f6}
+ :root{color-scheme:light;font:16px system-ui;background:#edf2ed;color:#193739}
  body{max-width:1050px;margin:40px auto;padding:0 24px}h1{margin-bottom:6px}
- .muted{color:#a9b7c8} .badge{padding:6px 12px;border-radius:20px;background:#29384b}
+ .muted{color:#50686b} .badge{padding:6px 12px;border-radius:20px;background:#e5eee1}
  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin:24px 0}
- article{border:1px solid #344155;border-radius:12px;padding:18px;background:#17212f}
- h2{font-size:14px;font-weight:500;color:#a9b7c8;margin:0 0 10px}
+ article{border:1px solid #d0dfda;border-radius:12px;padding:18px;background:#fffef9}
+ h2{font-size:14px;font-weight:500;color:#50686b;margin:0 0 10px}
  .value{font-size:28px;font-variant-numeric:tabular-nums}table{width:100%;border-collapse:collapse}
- td,th{text-align:left;padding:8px;border-bottom:1px solid #344155;font-size:14px}
- pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.warning{color:#ffcc75}
- .grade-label{font-size:13px;color:#a9b7c8;margin-top:12px}.grade-value{font-size:25px;font-variant-numeric:tabular-nums}
- input[type=range]{width:100%;accent-color:#92caff;margin:16px 0;cursor:pointer}
+ td,th{text-align:left;padding:8px;border-bottom:1px solid #d0dfda;font-size:14px}
+ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.warning{color:#8c352c}
+ .grade-label{font-size:13px;color:#50686b;margin-top:12px}.grade-value{font-size:25px;font-variant-numeric:tabular-nums}
+ input[type=range]{width:100%;accent-color:#126c58;margin:16px 0;cursor:pointer}
  .slider-heading{display:flex;justify-content:space-between;align-items:center;gap:16px}
- a{color:#92caff}#connection{float:right}p{line-height:1.5}
- button{font:inherit;padding:8px 14px;border:1px solid #7794b3;border-radius:6px;background:#243b53;color:#edf1f6;cursor:pointer}
- .drivetrain-fields{display:flex;flex-wrap:wrap;align-items:end;gap:16px;margin:14px 0}.drivetrain-fields label{display:grid;gap:6px}.drivetrain-fields input{font:inherit;width:100px;padding:8px;border:1px solid #7794b3;border-radius:6px;background:#101720;color:#edf1f6}
+ a{color:#126c58}#connection{float:right}p{line-height:1.5}
+ button{font:inherit;padding:8px 14px;border:1px solid #9eb6ac;border-radius:6px;background:#e5eee1;color:#193739;cursor:pointer}
+ .drivetrain-fields{display:flex;flex-wrap:wrap;align-items:end;gap:16px;margin:14px 0}.drivetrain-fields label{display:grid;gap:6px}.drivetrain-fields input{font:inherit;width:100px;padding:8px;border:1px solid #9eb6ac;border-radius:6px;background:#edf2ed;color:#193739}
  .shift-displays{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:18px 0}
- .shift-card{padding:18px;border:1px solid #7794b3;border-radius:10px;background:#101720}
+ .shift-card{padding:18px;border:1px solid #9eb6ac;border-radius:10px;background:#edf2ed}
  .shift-number{font-size:clamp(36px,6vw,72px);font-weight:700;font-variant-numeric:tabular-nums}
- .shift-arrow{display:inline-block;width:1em;font-size:56px;color:#92caff;visibility:hidden}
- .shift-caption{font-size:13px;color:#a9b7c8}
- .play-connections{margin:20px 0;padding:14px;border:1px solid #344155;border-radius:8px}
+ .shift-arrow{display:inline-block;width:1em;font-size:56px;color:#126c58;visibility:hidden}
+ .shift-caption{font-size:13px;color:#50686b}
+ .play-connections{margin:20px 0;padding:14px;border:1px solid #d0dfda;border-radius:8px}
  .play-connections summary{cursor:pointer;font-weight:600}
  .play-connection-buttons{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
  button:disabled{opacity:.5;cursor:default}.trainer-option{display:flex;align-items:flex-start;gap:10px;margin:14px 0}
- .trainer-option input{margin-top:5px}.trainer-option small{display:block;color:#a9b7c8;margin-top:3px}
+ .trainer-option input{margin-top:5px}.trainer-option small{display:block;color:#50686b;margin-top:3px}
+
+ [hidden]{display:none!important}.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:24px 0}.tabs button[aria-selected=true]{background:#126c58;color:white}select{font:inherit;padding:6px;background:#fffef9;color:#193739;border:1px solid #9eb6ac;border-radius:6px}button:focus-visible,select:focus-visible{outline:3px solid #a8cc68;outline-offset:3px}.tab-panel>article{margin:16px 0}label{line-height:2}
 </style>
 <body>
 <span class="badge" id="connection">Connecting…</span>
 <h1>ftms56</h1><div class="muted">KICKR Direct Connect bridge</div>
-<details style="margin-top:20px"><summary style="cursor:pointer">Remote coach connections</summary><iframe src="/coaching" title="Coach connection setup" style="width:100%;height:410px;border:1px solid #344155;border-radius:12px;margin-top:12px"></iframe></details>
+<details style="margin-top:20px"><summary style="cursor:pointer">Remote coach connections</summary><iframe src="/coaching" title="Coach connection setup" style="width:100%;height:410px;border:1px solid #d0dfda;border-radius:12px;margin-top:12px"></iframe></details>
 <p class="warning">Virtual shifting is experimental. Set the actual chainring/sprocket ratio before riding.</p>
 <div class="grid">
  <article><h2>Bridge → Wahoo KICKR5</h2><div class="value" id="wahoo-link">Checking…</div><p id="wahoo-address" class="muted">—</p></article>
@@ -208,6 +210,33 @@
 <article style="margin-top:16px"><h2>Recent events</h2><pre id="events">—</pre></article>
 <p><a href="/api/status">JSON status</a> · <a href="/healthz">Trainer health</a></p>
 <script>
+ // Move existing cards without replacing IDs or their live-update handlers.
+ const tabDefinitions=[['overview','Overview'],['devices','Devices'],['shifting','Shifting'],['coaching','Coaching'],['diagnostics','Diagnostics']];
+ const tabNav=document.createElement('nav');tabNav.className='tabs';tabNav.setAttribute('role','tablist');tabNav.setAttribute('aria-label','Bridge settings');
+ const panels={};document.querySelector('h1').nextElementSibling.after(tabNav);
+ for(const [key,label] of tabDefinitions){
+  const button=document.createElement('button');button.textContent=label;button.id='tab-'+key;button.setAttribute('role','tab');button.setAttribute('aria-controls','panel-'+key);tabNav.append(button);
+  const panel=document.createElement('section');panel.id='panel-'+key;panel.className='tab-panel';panel.setAttribute('role','tabpanel');panel.setAttribute('aria-labelledby',button.id);document.body.insertBefore(panel,document.querySelector('script'));panels[key]=panel;
+  button.onclick=()=>chooseTab(key);
+ }
+ function chooseTab(key){for(const [id] of tabDefinitions){const active=id===key;panels[id].hidden=!active;const b=document.getElementById('tab-'+id);b.setAttribute('aria-selected',String(active));b.tabIndex=active?0:-1;}sessionStorage.setItem('ftms-tab',key);}
+ tabNav.onkeydown=e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const buttons=[...tabNav.children];let i=buttons.indexOf(document.activeElement);i=e.key==='Home'?0:e.key==='End'?buttons.length-1:(i+(e.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length;buttons[i].click();buttons[i].focus();};
+ for(const node of [...document.body.children]){
+  if(node===tabNav||node.classList.contains('tab-panel')||node.tagName==='SCRIPT'||node.tagName==='H1'||node.id==='connection'||node===document.querySelector('h1').nextElementSibling)continue;
+  let key='overview',title=node.querySelector('h2')?.textContent||'';
+  if(node.tagName==='DETAILS')key='coaching';
+  else if(/Trainer connection|Power source|Heart rate monitor|Moxy|KICKR BIKE PRO/.test(title))key='devices';
+  else if(/Zwift Play|Physical drivetrain/.test(title)||node.querySelector('#scale-slider'))key='shifting';
+  else if(/Data transferred|Recent events/.test(title)||node.querySelector('a[href="/api/status"]'))key='diagnostics';
+  panels[key].append(node);
+ }
+ const virtualCard=document.createElement('article');virtualCard.innerHTML=`<h2>Virtual devices shown to applications</h2><p>Choose one virtual trainer. Sensor and controller switches control their separate DIRCON advertisements; physical connections remain available to the hub.</p><form id="virtual-form"><label>Virtual trainer <select id="virtual-trainer"><option value="">Choose a trainer…</option><option value="kickr5">vKICKR5 — passthrough</option><option value="kickr6">vKICKR6 — virtual shifting</option><option value="bike_pro">KICKR BIKE PRO — composed device</option></select></label><div id="virtual-switches"></div><button type="submit">Apply virtual devices</button><p id="virtual-result" role="status">Disconnect applications before applying. Reopen their pairing search afterward.</p></form>`;panels.devices.prepend(virtualCard);
+ const virtualNames={power:'vPower2Max',hrm:'vPolarH10',moxy:'vMoxy',sterzo:'vSterzo',play_left:'Separate left Play DIRCON',play_right:'Separate right Play DIRCON'};
+ for(const [key,label] of Object.entries(virtualNames)){const l=document.createElement('label');l.style.display='block';l.innerHTML=`<input type="checkbox" id="virtual-${key}"> ${label}`;document.getElementById('virtual-switches').append(l);}
+ let virtualLoaded=false;
+ document.getElementById('virtual-form').onsubmit=async e=>{e.preventDefault();const value={trainer:document.getElementById('virtual-trainer').value};for(const key of Object.keys(virtualNames))value[key]=document.getElementById('virtual-'+key).checked;try{await trainerRequest('/api/virtual-devices',value);document.getElementById('virtual-result').textContent='Saved. Advertisement changes take effect within a few seconds.';}catch(err){document.getElementById('virtual-result').textContent=String(err);}};
+ chooseTab(tabDefinitions.some(([k])=>k===sessionStorage.getItem('ftms-tab'))?sessionStorage.getItem('ftms-tab'):'overview');
+
  const set=(id,value)=>document.getElementById(id).textContent=value;
  const n=(x,d=0)=>x==null?'—':Number(x).toFixed(d);
  const slider=document.getElementById('scale-slider');
@@ -583,6 +612,8 @@
    const s=await response.json(), t=s.telemetry;
    renderControllers(s.controllers,s.clients);
    haveStatus=true;
+   if(!virtualLoaded&&s.virtual_devices){virtualLoaded=true;document.getElementById('virtual-trainer').value=s.virtual_devices.trainer||'';for(const key of Object.keys(virtualNames))document.getElementById('virtual-'+key).checked=s.virtual_devices[key];}
+
    renderPower(s.power_sources,s.clients);
    renderHrm(s.heart_rate,s.clients);
    renderMoxy(s.moxy,s.clients);

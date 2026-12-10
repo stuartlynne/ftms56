@@ -42,6 +42,8 @@ class Publisher:
     def __init__(self, name: str, service: str, port: int, txt: list[str]):
         if not shutil.which("avahi-publish-service"):
             raise RuntimeError("avahi-publish-service missing; install avahi-utils or use --no-mdns")
+        from .virtual_devices import advertisement_key
+        self.device_key = advertisement_key(name, txt)
         self.command = ["avahi-publish-service", name, service, str(port), *txt]
         self.process = None
         self.output = ""
@@ -49,6 +51,11 @@ class Publisher:
         self.retry_at = 0
 
     def tick(self, now: float) -> str | None:
+        from .virtual_devices import allowed
+        if self.device_key and not allowed(self.device_key):
+            if self.process is not None:
+                self.close()
+            return None
         error = None
         if self.process is not None:
             try:
