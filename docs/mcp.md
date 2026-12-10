@@ -157,3 +157,12 @@ retention gaps and per-device connection sessions. See
 [heart-rate integration](heart-rate.md#dashboard-via-mcp-preferred-first-integration)
 and [the runnable consumer](../examples/sensor_feed.py). Coach tools/schema are
 unchanged by this local sensor feed.
+
+The client also exposes the selected Moxy through `devices_list`,
+`live_readings.devices.moxy` and original `sensor_events` (`source=moxy`). See
+[Moxy and Polar feeds](moxy.md) for units, freshness and raw-packet semantics.
+
+Rejected external-meter spikes appear only as diagnostic
+`source=power_meter_rejected` events, with raw bytes and `values.accepted=false`.
+Do not treat those events as live power measurements. See
+[power filtering](power-filter.md) for the rule and its limitations.

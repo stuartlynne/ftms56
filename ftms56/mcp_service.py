@@ -232,6 +232,7 @@ class Backend:
         gears = state.get("gearing", {})
         meter = sources.get("meter") or {}
         hrm = state.get("heart_rate", {}).get("reading") or {}
+        moxy = state.get("moxy", {}).get("reading") or {}
         return {
             "devices": {
                 "ftms": ftms,
@@ -253,6 +254,11 @@ class Backend:
                     "age_s": hrm.get("age_s"),
                     "contact": (hrm.get("last_measurement") or {}).get("contact"),
                     "rr_feed": "sensor_events",
+                },
+                "moxy": {
+                    **{key: (moxy.get("live") or {}).get(key) for key in
+                       ("sensor_count", "smo2_percent", "previous_smo2_percent", "total_hemoglobin_g_dl", "request_time_set")},
+                    "age_s": moxy.get("age_s"),
                 },
                 "vshifters": {
                     "gear": state.get("gear") if shifting else None,
@@ -304,6 +310,7 @@ class Backend:
             "heart_rate": select(
                 state.get("heart_rate", {}), ("devices", "selected_id", "reading")
             ),
+            "moxy": select(state.get("moxy", {}), ("devices", "selected_id", "reading")),
             "sensor_event_feed": {
                 "tool": "sensor_events",
                 "rr_unit": "1/1024 s",
@@ -499,7 +506,7 @@ def build_server(backend):
         def sensor_events(
             epoch: str | None = None, after_seq: str = "0", limit: int = 256
         ) -> dict[str, Any]:
-            """Read uncached original HRM/RR and power-meter events. Pass returned epoch and last_seq.
+            """Read uncached original HRM/RR, power-meter and Moxy events. Pass returned epoch and last_seq.
 
             Drain while more=true. reset/dropped or changed sensor session marks a gap;
             never interpolate missing RR. Times are bridge receipt, not individual beats.

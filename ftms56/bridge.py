@@ -31,6 +31,7 @@ from .protocol import (
 )
 from .telemetry import Telemetry
 from .heart_rate import HeartConnection, heart_rate, bike_with_heart_rate
+from .moxy import MoxyConnection, moxy_data, MOXY_DATA
 from .sensor_events import SensorEvents
 from .sensor_dircon import SensorProfile
 from .protocol import HEART_RATE, HEART_DATA
@@ -60,10 +61,16 @@ class Config:
     power_meter_name: str | None = None
     power_meter_adapter: str | None = None
     power_primary: str = "trainer"
+    power_spike_filter: bool = True
     hrm_address: str | None = None
     hrm_name: str | None = None
     hrm_adapter: str | None = None
     hrm_pair: bool = False
+    moxy_address: str | None = None
+    moxy_name: str | None = None
+    moxy_adapter: str | None = None
+    moxy_dircon_port: int = 36877
+    moxy_dircon_name: str = "vMoxy"
     sensor_dircon: bool = True
     power_dircon_port: int = 36871
     hrm_dircon_port: int = 36872
@@ -120,15 +127,20 @@ class Config:
             raise ValueError("backup trainer port must be within 1..65535")
         if type(self.sensor_dircon) is not bool:
             raise ValueError("sensor_dircon must be boolean")
-        for name in (self.power_dircon_name, self.hrm_dircon_name):
+        if type(self.power_spike_filter) is not bool:
+            raise ValueError("power_spike_filter must be boolean")
+        for name in (self.power_dircon_name, self.hrm_dircon_name, self.moxy_dircon_name):
             if not isinstance(name, str) or not name.strip() or len(name.encode()) > 63 or any(ord(c) < 32 for c in name):
                 raise ValueError("sensor DIRCON names must be nonempty, at most 63 UTF-8 bytes, without control characters")
         if type(self.hrm_pair) is not bool:
             raise ValueError("hrm_pair must be boolean")
-        if self.hrm_address:
-            parts = self.hrm_address.split(":")
-            if len(parts) != 6 or any(len(p) != 2 for p in parts) or len(bytes.fromhex("".join(parts))) != 6:
-                raise ValueError("HRM must be a Bluetooth MAC address")
+        for label, address in (("HRM", self.hrm_address), ("Moxy", self.moxy_address)):
+            if address is not None:
+                if not isinstance(address, str):
+                    raise ValueError(f"{label} must be a Bluetooth MAC address")
+                parts = address.split(":")
+                if len(parts) != 6 or any(len(p) != 2 for p in parts) or len(bytes.fromhex("".join(parts))) != 6:
+                    raise ValueError(f"{label} must be a Bluetooth MAC address")
         if self.power_primary not in ("trainer", "meter"):
             raise ValueError("power primary must be trainer or meter")
         if self.power_primary == "meter" and not self.power_meter_address:
@@ -171,7 +183,7 @@ class Config:
             raise ValueError("trainer difficulty must be within 0..100 percent")
         if any(not math.isfinite(x) or x <= 0 for x in (self.request_timeout, self.heartbeat_interval)):
             raise ValueError("timeouts must be positive")
-        ports = [self.http_port, self.kickr6_port, self.kickr5_port, self.power_dircon_port, self.hrm_dircon_port]
+        ports = [self.http_port, self.kickr6_port, self.kickr5_port, self.power_dircon_port, self.hrm_dircon_port, self.moxy_dircon_port]
         if len(set(ports)) != len(ports) or not all(0 < x <= 65535 for x in [*ports, self.trainer_port]):
             raise ValueError("listener ports must be distinct and within 1..65535")
         if self.backup_trainer_host in ("127.0.0.1", self.bind) and self.backup_trainer_port in ports:
@@ -227,6 +239,8 @@ class Bridge:
         self.power_discovery = TrainerDiscovery("power")
         self.hrm_discovery = TrainerDiscovery("hrm")
         self.hrm = None
+        self.moxy_discovery = TrainerDiscovery("moxy")
+        self.moxy = None
         self.sensor_events = SensorEvents()
         self.sensor_endpoints = {}
         self.sensor_clients = set()
@@ -404,6 +418,8 @@ class Bridge:
         endpoints = self.redundant_endpoints()
         if endpoints:
             from .redundancy import RedundantWorker
+            if getattr(RedundantWorker, 'is_retiring', lambda *_: False)(endpoints['ble']['address'], endpoints['ble']['adapter']):
+                return
             self.ble_waiting = True
             self.ble_worker = RedundantWorker("ble" if self.config.ble_address else "tcp", endpoints, self.config.trainer_serial)
             self.upstream = self._register(self.ble_worker.sock, "upstream")
@@ -412,6 +428,8 @@ class Bridge:
             return
         if self.config.ble_address:
             from .ble import BleWorker
+            if getattr(BleWorker, "is_retiring", lambda *_: False)(self.config.ble_address, self.config.ble_adapter):
+                return
             self.ble_waiting = True
             self.ble_worker = BleWorker(self.config.ble_address, self.config.ble_adapter, self.config.ble_connect_timeout)
             self.upstream = self._register(self.ble_worker.sock, "upstream")
@@ -468,7 +486,7 @@ class Bridge:
         if self.upstream:
             self._drop(self.upstream)
         if self.ble_worker:
-            self.ble_worker.close()
+            getattr(self.ble_worker, "close_async", self.ble_worker.close)()
             self.ble_worker = None
         self.ble_waiting = False
         self.upstream_status = None
@@ -1194,11 +1212,23 @@ class Bridge:
         self._notify(BIKE_DATA,bike_with_power(bike,watts))
         self._notify(POWER_DATA,cycling_with_power(cycling,watts))
 
+    def _meter_rejected(self, data, now):
+        from .power import cycling_power
+        watts, _ = cycling_power(data)
+        meter = self.power_meter
+        self._trace("power-meter-rejected", Packet(NOTIFY, body=POWER_DATA+data))
+        self.sensor_events.append(
+            "power_meter_rejected", f"ble:{self.config.power_meter_address}",
+            meter.session if meter else None, POWER_DATA, data,
+            dict(power_w=watts, accepted=False, reason="high_power_without_ramp"), now)
+
     def _tick_power(self, now):
         if self.config.power_meter_address and self.power_meter is None:
             self.power_meter=MeterConnection(self.config.power_meter_address,
                                             self.config.power_meter_adapter or self.config.ble_adapter,
-                                            self._meter_measurement,self.config.ble_connect_timeout)
+                                            self._meter_measurement,self.config.ble_connect_timeout,
+                                            spike_filter=self.config.power_spike_filter,
+                                            reject=self._meter_rejected)
         if self.power_meter:
             self.power_meter.tick(now)
             if not self.power_meter.ready:
@@ -1231,7 +1261,7 @@ class Bridge:
         if self.sensor_shutdown:
             return
         import hashlib
-        for kind, address in (("power", self.config.power_meter_address), ("hrm", self.config.hrm_address)):
+        for kind, address in (("power", self.config.power_meter_address), ("hrm", self.config.hrm_address), ("moxy", self.config.moxy_address)):
             name, port = getattr(self.config, kind + '_dircon_name'), getattr(self.config, kind + '_dircon_port')
             key = (address, name, port, self.config.bind, self.config.mdns)
             endpoint = self.sensor_endpoints.get(kind)
@@ -1260,7 +1290,8 @@ class Bridge:
                 if self.config.mdns:
                     mac = '-'.join(f'{x:02X}' for x in b'\x02' + hashlib.sha256(serial.encode()).digest()[:5])
                     publisher = Publisher(name, SERVICE, port, [f'serial-number={serial}', f'mac-address={mac}',
-                                          'ble-service-uuids=0x' + UUID(bytes=profile.service).hex[4:8]])
+                                          'ble-service-uuids=' + ('0x' + UUID(bytes=profile.service).hex[4:8]
+                                              if profile.service[4:] == FTMS[4:] else str(UUID(bytes=profile.service)))])
                 listener = self._register(sock, 'sensor-listener', kind)
                 self.sensor_endpoints[kind] = dict(key=key, profile=profile, publisher=publisher, listener=listener)
                 self.sensor_errors.pop(kind, None)
@@ -1304,7 +1335,8 @@ class Bridge:
     def sensor_dircon_status(self):
         result = {}
         for kind, address, sensor in (("power", self.config.power_meter_address, self.power_meter),
-                                      ("hrm", self.config.hrm_address, self.hrm)):
+                                      ("hrm", self.config.hrm_address, self.hrm),
+                                      ("moxy", self.config.moxy_address, self.moxy)):
             endpoint = self.sensor_endpoints.get(kind)
             publisher = endpoint['publisher'] if endpoint else None
             result[kind] = dict(name=getattr(self.config, kind+'_dircon_name'),
@@ -1375,6 +1407,52 @@ class Bridge:
         if self.hrm:
             self.hrm.tick(now)
 
+    def moxy_status(self, now=None):
+        now = time.monotonic() if now is None else now
+        devices = {d["id"]: d for d in self.moxy_discovery.devices}
+        selected = None
+        if self.config.moxy_address:
+            adapter = self.config.moxy_adapter or self.config.ble_adapter
+            selected = f"ble:{adapter}:{self.config.moxy_address.upper()}"
+            devices.setdefault(selected, dict(id=selected, name=self.config.moxy_name or "Configured Moxy",
+                                               address=self.config.moxy_address, adapter=adapter, available=False))
+        return dict(devices=list(devices.values()), selected_id=selected,
+                    reading=self.moxy.status(now) if self.moxy else None,
+                    scanning=self.moxy_discovery.process is not None, scanned=self.moxy_discovery.completed,
+                    errors=self.moxy_discovery.errors, persistent=self.config_path is not None)
+
+    def select_moxy(self, device_id):
+        device = next((d for d in self.moxy_status()["devices"] if d["id"] == device_id), None)
+        if device_id is not None and device is None:
+            raise ValueError("Select a discovered Moxy")
+        values = dict(moxy_address=device['address'] if device else None,
+                      moxy_name=device['name'] if device else None,
+                      moxy_adapter=device['adapter'] if device else None)
+        updated = replace(self.config, **values)
+        if self.config_path:
+            saved = json.loads(self.config_path.read_text())
+            saved.update(values)
+            self._save_config(saved)
+        if self.moxy:
+            self.moxy.close()
+            self.moxy = None
+        self.config = updated
+        self.event("Moxy: " + (device['name'] if device else "disabled"))
+
+    def _moxy_measurement(self, data, now):
+        values = moxy_data(data)
+        self.sensor_events.append("moxy", f"ble:{self.config.moxy_address}",
+                                  self.moxy.session if self.moxy else None, MOXY_DATA, data, values, now)
+        self._trace("moxy-in", Packet(NOTIFY, body=MOXY_DATA + data))
+        self._sensor_notify("moxy", data)
+
+    def _tick_moxy(self, now):
+        if self.config.moxy_address and self.moxy is None:
+            self.moxy = MoxyConnection(self.config.moxy_address, self.config.moxy_adapter or self.config.ble_adapter,
+                                       self._moxy_measurement, self.config.ble_connect_timeout)
+        if self.moxy:
+            self.moxy.tick(now)
+
     def current_trainer(self):
         if self.config.ble_address:
             address = self.config.ble_address.upper()
@@ -1399,7 +1477,7 @@ class Bridge:
         current = self.current_trainer()
         own_serials = {f"{self.config.name}-kickr5", f"{self.config.name}-kickr6", self.config.shifting_id}
         own_serials.update(self.config.name + '-' + kind + '-' + address.upper().replace(':', '')
-                           for kind, address in (("power", self.config.power_meter_address), ("hrm", self.config.hrm_address)) if address)
+                           for kind, address in (("power", self.config.power_meter_address), ("hrm", self.config.hrm_address), ("moxy", self.config.moxy_address)) if address)
         devices = {d["id"]: d for d in self.discovery.devices if d.get("serial") not in own_serials - {None} and d.get("trainer_candidate", True)}
         devices.setdefault(current["id"], current)
         backup = self.backup_trainer()
@@ -1550,6 +1628,7 @@ class Bridge:
                     drivetrain=self.drivetrain(),
                     power_sources=self.power_status(now),
                     heart_rate=self.hrm_status(now),
+                    moxy=self.moxy_status(now),
                     sensor_dircon=self.sensor_dircon_status(),
                     controllers=self.controller_status(),
                     ride_gateway=self.ride_gateway_status(),
@@ -1611,7 +1690,7 @@ class Bridge:
         if len(raw_body) < length:
             return
         code, mime = "200 OK", "text/html; charset=utf-8"
-        if method == b"POST" and path in (b"/api/ride-gateway", b"/api/coaching", b"/api/difficulty", b"/api/circumference-scale", b"/api/drivetrain", b"/api/power/scan", b"/api/power/select", b"/api/hrm/scan", b"/api/hrm/select", b"/api/controllers/scan", b"/api/controllers/control", b"/api/trainers/scan", b"/api/trainers/select"):
+        if method == b"POST" and path in (b"/api/ride-gateway", b"/api/coaching", b"/api/difficulty", b"/api/circumference-scale", b"/api/drivetrain", b"/api/power/scan", b"/api/power/select", b"/api/hrm/scan", b"/api/hrm/select", b"/api/moxy/scan", b"/api/moxy/select", b"/api/controllers/scan", b"/api/controllers/control", b"/api/trainers/scan", b"/api/trainers/select"):
             mime = "application/json"
             origin = headers.get(b"origin")
             if origin and urlsplit(origin).netloc.lower() != headers.get(b"host", "").lower():
@@ -1621,6 +1700,10 @@ class Bridge:
             else:
                 try:
                     settings = json.loads(raw_body[:length])
+                    if path.endswith(b"/scan") and any(d.process for d in
+                            (self.discovery, self.power_discovery, self.hrm_discovery,
+                             self.moxy_discovery, self.controller_discovery)):
+                        raise RuntimeError("Wait for the current Bluetooth scan to finish")
                     if path == b"/api/coaching":
                         if not isinstance(settings, dict):
                             raise ValueError("Expected a coaching command object")
@@ -1694,6 +1777,20 @@ class Bridge:
                             raise ValueError("Expected id and pair")
                         self.select_hrm(settings["id"], settings["pair"])
                         body = json.dumps(self.hrm_status()).encode()
+                    elif path == b"/api/moxy/scan":
+                        if settings != {}:
+                            raise ValueError("Expected an empty object")
+                        if self.clients:
+                            raise RuntimeError("Disconnect Zwift before scanning for Moxy sensors")
+                        if any(d.process for d in (self.discovery, self.power_discovery, self.controller_discovery, self.hrm_discovery)):
+                            raise RuntimeError("Wait for the current Bluetooth scan to finish")
+                        self.moxy_discovery.start(self.config.moxy_adapter or self.config.ble_adapter)
+                        body = json.dumps(self.moxy_status()).encode()
+                    elif path == b"/api/moxy/select":
+                        if not isinstance(settings, dict) or set(settings) != {"id"}:
+                            raise ValueError("Expected id")
+                        self.select_moxy(settings["id"])
+                        body = json.dumps(self.moxy_status()).encode()
                     elif path == b"/api/power/scan":
                         if settings != {}:
                             raise ValueError("Expected an empty object")
@@ -1804,7 +1901,7 @@ class Bridge:
                 if endpoint is None:
                     self._drop(ch)
                     break
-                sensor = self.power_meter if ch.profile == 'power' else self.hrm
+                sensor = {'power': self.power_meter, 'hrm': self.hrm, 'moxy': self.moxy}[ch.profile]
                 reply = endpoint['profile'].request(packet, ch.subscriptions, sensor)
                 self._send(ch, reply)
             elif ch is self.upstream:
@@ -1929,7 +2026,7 @@ class Bridge:
         self._sync_play_pipe()
         if self.prediction.pending:
             timeout=min(timeout,max(0,self.prediction.pending[0]["time"]+self.prediction.timeout-time.monotonic()))
-        if self.config.power_meter_address or self.config.hrm_address:
+        if self.config.power_meter_address or self.config.hrm_address or self.config.moxy_address:
             timeout = min(timeout, .02)
         for key, mask in self.selector.select(timeout):
             if self.stopping:
@@ -1965,10 +2062,12 @@ class Bridge:
             self.discovery.tick(now)
             self.power_discovery.tick(now)
             self.hrm_discovery.tick(now)
+            self.moxy_discovery.tick(now)
             self.controller_discovery.tick(now)
             self._tick_play(now)
             self._tick_power(now)
             self._tick_hrm(now)
+            self._tick_moxy(now)
             self._sync_sensor_endpoints(now)
             if self.coaching:
                 self.coaching.publish(self, now)
@@ -2056,6 +2155,10 @@ class Bridge:
             self._close_sensor_endpoint(kind)
         self.discovery.close()
         self.power_discovery.close()
+        self.moxy_discovery.close()
+        if self.moxy:
+            self.moxy.close()
+            self.moxy = None
         self.hrm_discovery.close()
         if self.hrm:
             self.hrm.close()

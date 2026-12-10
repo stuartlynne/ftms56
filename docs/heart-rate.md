@@ -155,3 +155,6 @@ Separate sensor DIRCON settings: `sensor_dircon` (default true),
 `power_dircon_name`/`hrm_dircon_name` (`vPowerMeter`/`vHRM`). Ports must be distinct
 from the other bridge listeners. Only configured sensors get listeners and mDNS
 advertisements. Set `sensor_dircon: false` to disable both extra endpoints.
+
+Moxy has its own optional `vMoxy` endpoint; see [the shared dashboard connection
+contract](moxy.md). `sensor_dircon: false` disables that endpoint as well.

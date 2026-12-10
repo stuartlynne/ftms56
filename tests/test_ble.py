@@ -149,3 +149,96 @@ def test_parent_waits_for_ble_ready_and_recovers_after_helper_disconnect(monkeyp
         assert not bridge.ready and bridge.current is None
     finally:
         bridge.close()
+
+
+def test_worker_disconnect_completes_after_parent_eof_and_partial_connect(monkeypatch):
+    """Both connected and interrupted discovery paths call/await disconnect."""
+    import sys
+    from ftms56.ble import worker
+    for during_connect in (False, True):
+        async def run():
+            started, disconnected = asyncio.Event(), asyncio.Event()
+            class Scanner:
+                @staticmethod
+                async def find_device_by_address(*args, **kwargs): return object()
+            class FakeClient:
+                is_connected = False
+                def __init__(self, *args, **kwargs): pass
+                async def connect(self):
+                    started.set()
+                    if during_connect:
+                        await asyncio.Event().wait()
+                    self.is_connected = True
+                async def disconnect(self):
+                    await asyncio.sleep(.35)  # Previously killed at 250 ms.
+                    disconnected.set()
+            async def resolve(_): return 'hci0'
+            async def idle(reader, writer, client):
+                assert await reader.read() == b''
+            monkeypatch.setitem(sys.modules, 'bleak', SimpleNamespace(BleakScanner=Scanner, BleakClient=FakeClient))
+            monkeypatch.setattr('ftms56.controllers.resolve_adapter', resolve)
+            monkeypatch.setattr('ftms56.ble.serve', idle)
+            a, b = socket.socketpair()
+            task = asyncio.create_task(worker(a, 'AA', 'hci0', 30))
+            try:
+                await asyncio.wait_for(started.wait(), 1)
+                b.close()
+                await asyncio.wait_for(task, 2)
+                assert disconnected.is_set()
+            finally:
+                b.close()
+                if not task.done(): task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        asyncio.run(run())
+
+
+def test_nonblocking_close_waits_for_slow_cleanup_and_gates_reconnect(tmp_path):
+    import subprocess
+    import sys
+    import time
+    from ftms56.ble import BleWorker
+    from ftms56.sensor import SensorConnection
+    a, b = socket.socketpair()
+    marker = tmp_path / 'disconnected'
+    child = subprocess.Popen([sys.executable, '-c',
+        'import os,sys,time; os.read(int(sys.argv[1]),1); time.sleep(.4); '
+        'open(sys.argv[2],"w").write("disconnected")', str(b.fileno()), str(marker)],
+        pass_fds=(b.fileno(),))
+    b.close()
+    w = BleWorker.__new__(BleWorker)
+    w.sock, w.process = a, child
+    w.init_shutdown('AA', 'hci0')
+    try:
+        start = time.monotonic()
+        w.close_async()
+        assert time.monotonic() - start < .2
+        assert BleWorker.is_retiring('aa', 'hci0')
+        # A new sensor object must not connect before old device cleanup finishes.
+        sensor = SensorConnection('AA', 'hci0', lambda *_: None)
+        sensor.tick(time.monotonic())
+        assert sensor.worker is None
+        w.close()  # Synchronous callers and normal exit can await cleanup.
+        assert child.returncode == 0 and marker.read_text() == 'disconnected'
+        assert not BleWorker.is_retiring('AA', 'hci0')
+    finally:
+        w.close()
+
+
+def test_stuck_worker_has_logged_bounded_kill_fallback(caplog):
+    import subprocess
+    from ftms56.ble import BleWorker
+    class Stuck:
+        killed = False
+        def wait(self, timeout=None):
+            if not self.killed: raise subprocess.TimeoutExpired('helper', timeout)
+        def kill(self): self.killed = True
+    a, b = socket.socketpair()
+    w = BleWorker.__new__(BleWorker)
+    w.sock, w.process = a, Stuck()
+    w.init_shutdown('BB', 'hci0')
+    try:
+        w.close()
+        assert w.process.killed
+        assert 'forcing exit' in caplog.text
+    finally:
+        b.close()

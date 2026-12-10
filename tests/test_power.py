@@ -72,6 +72,65 @@ def test_meter_crank_counter_and_event_clock_rollover():
     assert meter.cadence==0 and meter.reading.power==0
 
 
+def test_meter_rejects_startup_and_three_sample_spikes_without_replaying_power():
+    accepted, rejected = [], []
+    meter = MeterConnection('AA', 'hci0', lambda p,t: accepted.append((p,t)),
+                            reject=lambda p,t: rejected.append((p,t)))
+    for t, watts in enumerate((30000, 100, 20000, 20100, 20200, 110)):
+        meter.measurement(struct.pack('<Hh', 0, watts), t)
+    assert [cycling_power(p)[0] for p,t in accepted] == [100, 110]
+    assert [cycling_power(p)[0] for p,t in rejected] == [30000, 20000, 20100, 20200]
+    assert meter.revision == 2 and meter.status(5)['rejected_samples'] == 4
+    assert meter.status(5)['last_rejected']['raw_hex'] == struct.pack('<Hh',0,20200).hex()
+
+
+def test_meter_accepts_ramp_sustained_sprint_and_drop_but_resets_after_gap():
+    accepted = []
+    meter = MeterConnection('AA', 'hci0', lambda p,t: accepted.append(cycling_power(p)[0]))
+    for t, watts in enumerate((500, 600, 700, 800, 1000, 1200, 1200, 100)):
+        meter.measurement(struct.pack('<Hh', 0, watts), t)
+    assert accepted == [500, 600, 700, 800, 1000, 1200, 1200, 100]
+    meter.measurement(struct.pack('<Hh',0,900),8)
+    assert accepted[-1] == 100
+    meter.measurement(struct.pack('<Hh',0,700),9)
+    meter.measurement(struct.pack('<Hh',0,800),12)
+    assert accepted[-1] == 700  # Old history cannot validate new high readings.
+    meter.reset_measurement()
+    meter.measurement(struct.pack('<Hh',0,800),12.1)
+    assert accepted[-1] == 700
+    meter.measurement(bytes.fromhex('0000ffff'),13)
+    assert accepted[-1] == -1  # Preserve signed data, don't mask consumer bugs.
+
+
+def test_meter_spike_filter_can_be_disabled():
+    accepted = []
+    meter = MeterConnection('AA','hci0',lambda p,t:accepted.append(p),spike_filter=False)
+    raw = struct.pack('<HhHH',32,2000,100,1000)
+    meter.measurement(raw,0)
+    assert accepted == [raw] and meter.rejected_samples == 0
+
+
+def test_rejected_meter_samples_are_diagnostic_only_not_live_power(monkeypatch):
+    FakeMeterWorker.instances=[]
+    monkeypatch.setattr('ftms56.ble.BleWorker',FakeMeterWorker)
+    h=Harness()
+    try:
+        h.bridge.config=replace(h.bridge.config,power_meter_address='AA:BB:CC:DD:EE:FF')
+        for _ in range(30):
+            h.tick()
+            if h.bridge.power_meter and h.bridge.power_meter.worker:h.bridge.power_meter.worker.tick()
+        meter=h.bridge.power_meter
+        meter.worker.power(100);h.tick()
+        last_power=h.bridge.power_mux.meter.power
+        meter.worker.power(25000);h.tick()
+        assert h.bridge.power_mux.meter.power == last_power == 100
+        row=h.bridge.sensor_events.events[-1]
+        assert row['source']=='power_meter_rejected'
+        assert row['values']==dict(power_w=25000,accepted=False,reason='high_power_without_ramp')
+        assert row['raw_hex']==struct.pack('<Hh',0,25000).hex()
+    finally:h.close()
+
+
 class FakeMeterWorker:
     instances=[]
     def __init__(self,*_):

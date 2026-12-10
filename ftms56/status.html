@@ -151,6 +151,17 @@
  <p id="hrm-errors" class="muted"></p>
 </article>
 <article style="margin-top:16px">
+ <h2>Moxy muscle oxygen</h2>
+ <p class="muted">Share original Moxy measurements with your dashboard through vMoxy on DIRCON.</p>
+ <label>Sensor <select id="moxy-device"><option value="">Disabled</option></select></label>
+ <p><button id="scan-moxy" type="button">Find Moxy sensors</button>
+ <button id="select-moxy" type="button" disabled>Use selected Moxy</button></p>
+ <p id="moxy-selection-state" class="muted" role="status">Wake the Moxy before scanning. Disconnect Zwift before a scan.</p>
+ <p id="moxy-reading">No Moxy configured</p>
+ <p id="moxy-dircon-state" class="muted"></p>
+ <p id="moxy-errors" class="muted"></p>
+</article>
+<article style="margin-top:16px">
  <h2>Physical drivetrain</h2>
  <p class="muted">Enter the chainring and rear cog actually engaged on your bike. Update these if you shift the real cassette or fit a different cog.</p>
  <form id="drivetrain-form">
@@ -313,6 +324,43 @@
   catch(e){set('hrm-selection-state',String(e));}
   finally{hrmBusy=false;renderHrm(hrmState,hrmClients);}
  });
+ const moxySelect=document.getElementById('moxy-device'), moxyScan=document.getElementById('scan-moxy');
+ const moxyApply=document.getElementById('select-moxy');
+ let moxyEditing=false,moxyBusy=false,moxyKey=null,moxyState=null,moxyClients=0,moxyScanning=false;
+ function renderMoxy(p,clients){
+  if(!p)return;
+  moxyState=p;moxyClients=clients;
+  const key=JSON.stringify(p.devices);
+  if(key!==moxyKey){
+   const chosen=moxyEditing?moxySelect.value:(p.selected_id||'');moxyKey=key;moxySelect.replaceChildren();
+   moxySelect.add(new Option('Disabled',''));
+   for(const d of p.devices)moxySelect.add(new Option(d.name+' · '+d.address+(d.rssi==null?'':' · '+d.rssi+' dBm'),d.id));
+   moxySelect.value=chosen;
+  }
+  if(!moxyEditing)moxySelect.value=p.selected_id||'';
+  moxySelect.disabled=moxyBusy;moxyApply.disabled=moxyBusy||!moxyEditing;
+  moxyScan.disabled=moxyBusy||p.scanning||clients>0;
+  if(moxyScanning&&!p.scanning&&p.scanned){moxyScanning=false;set('moxy-selection-state','Scan complete. Select a sensor and apply.');}
+  const r=p.reading,v=r?.live;
+  set('moxy-reading',!p.selected_id?'No Moxy configured':!r?'Connecting…':
+   (r.connected?'Connected':'Reconnecting')+' · SmO₂ '+n(v?.smo2_percent,1)+'% · tHb '+n(v?.total_hemoglobin_g_dl,2)+' g/dL'+
+   ' · '+(r.age_s==null?'no measurements yet':n(r.age_s,1)+' s old')+(v?.request_time_set?' · Sensor clock unset':''));
+  set('moxy-errors',[...p.errors,...(r?.error?[r.error]:[])].join(' · '));
+ }
+ moxySelect.addEventListener('change',()=>{moxyEditing=true;renderMoxy(moxyState,moxyClients);});
+ moxyScan.addEventListener('click',async()=>{
+  moxyBusy=true;renderMoxy(moxyState,moxyClients);
+  try{await trainerRequest('/api/moxy/scan',{});moxyScanning=true;set('moxy-selection-state','Scanning… keep Moxy awake and in range.');}
+  catch(e){set('moxy-selection-state',String(e));}
+  finally{moxyBusy=false;renderMoxy(moxyState,moxyClients);}
+ });
+ moxyApply.addEventListener('click',async()=>{
+  moxyBusy=true;renderMoxy(moxyState,moxyClients);
+  try{const p=await trainerRequest('/api/moxy/select',{id:moxySelect.value||null});moxyEditing=false;renderMoxy(p,moxyClients);
+   set('moxy-selection-state',p.persistent?'Moxy selection saved.':'Moxy selected for this run.');}
+  catch(e){set('moxy-selection-state',String(e));}
+  finally{moxyBusy=false;renderMoxy(moxyState,moxyClients);}
+ });
  const powerScanButton=document.getElementById('scan-power'), powerSelectButton=document.getElementById('select-power');
  let selectedPower=null, editingPower=false, powerBusy=false, powerState=null, powerClients=0, powerRenderKey=null, powerScanRequested=false;
  function renderPower(p,clients){
@@ -343,6 +391,7 @@
   const reading=(name,r)=>name+': '+n(r.power)+' W · '+(r.age_s==null?'no samples':n(r.age_s,1)+' s old')+
     (r.hz==null?'':' · '+n(r.hz,1)+' samples/s');
   set('power-readings',reading('Trainer',p.trainer)+(p.meter?' | '+reading('Meter',p.meter)+(p.meter.connected?' · Connected':' · Reconnecting'):''));
+  if(p.meter&&p.meter.spike_filter)document.getElementById('power-readings').textContent+=' · Spikes rejected: '+p.meter.rejected_samples;
   set('power-errors',[...p.errors,...(p.meter&&p.meter.error?[p.meter.error]:[])].join(' · '));
  }
  powerScanButton.addEventListener('click',async()=>{
@@ -536,7 +585,8 @@
    haveStatus=true;
    renderPower(s.power_sources,s.clients);
    renderHrm(s.heart_rate,s.clients);
-   for(const kind of ['power','hrm']){
+   renderMoxy(s.moxy,s.clients);
+   for(const kind of ['power','hrm','moxy']){
     const d=s.sensor_dircon?.[kind];
     set(kind+'-dircon-state',!d?.enabled?'Separate DIRCON device disabled':
      d.name+' · Port '+d.port+' · '+(d.listening?(d.advertised?'Advertised':'Listening; not advertised'):'Not listening')+

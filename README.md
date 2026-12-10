@@ -248,6 +248,13 @@ characteristic (0x2A63), so an FTMS service is not required. Supported Cycling P
 Feature and Sensor Location characteristics are read when present. Meter control
 points, calibration and zero-offset writes are not used.
 
+By default, the external-meter spike filter rejects readings of 800 W or more
+unless an accepted reading within the previous 2.5 seconds is no more than
+200 W lower. It adds no delay and does not repeat or interpolate readings.
+The GUI reports the rejected count. Set `power_spike_filter` to `false` in the
+JSON configuration to disable this heuristic. See [power filtering](docs/power-filter.md)
+for limitations and raw diagnostic records.
+
 One external meter can remain connected alongside the trainer. Choose either one
 as primary; the other is hot standby. Missing, disconnected or stale primary power
 causes fallback to fresh standby power, followed by return after stable primary
@@ -590,3 +597,9 @@ shifting and Play controls through one DIRCON device. The GUI selects controls
 only or combined mode when the gateway is configured. This has passed interactive
 ride testing; sustained reliability remains to be tested. BLE remains the default
 virtual-controller transport for existing configurations.
+
+Moxy 5 sensors can be selected under **Moxy muscle oxygen**. The separate `vMoxy`
+DIRCON endpoint (port 36877) preserves original SmO₂/tHb packets for dashboards.
+See [Moxy and Polar dashboard feeds](docs/moxy.md) for UUIDs, packet layout and
+validation limits. Live Moxy measurements and concurrent Polar HR/RR delivery
+have been verified; extended ride reliability remains to be tested.

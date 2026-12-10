@@ -122,15 +122,21 @@ class MeterConnection(SensorConnection):
     read_uuids = (POWER_FEATURE, SENSOR_LOCATION)
     label = "power meter"
 
-    def __init__(self, address, adapter, emit, timeout=35):
+    def __init__(self, address, adapter, emit, timeout=35, *, spike_filter=True, reject=None):
         super().__init__(address, adapter, emit, timeout)
         self.feature_hex = self.location = None
         self.crank = self.crank_seen = self.cadence = None
         self.reading = PowerReading()
         self.revision = 0
+        self.spike_filter = spike_filter
+        self.reject = reject
+        self.accepted_power = self.accepted_at = None
+        self.rejected_samples = 0
+        self.last_rejected = None
 
     def reset_measurement(self):
         self.crank = self.crank_seen = self.cadence = None
+        self.accepted_power = self.accepted_at = None
 
     def read_value(self, uuid, value):
         if uuid == POWER_FEATURE and len(value) == 4:
@@ -140,6 +146,19 @@ class MeterConnection(SensorConnection):
 
     def measurement(self, data, now):
         watts, fields = cycling_power(data)
+        # Reject brief startup spikes without delaying ordinary measurements.
+        # Only accepted samples can establish a ramp; repeated bad samples
+        # must not bootstrap each other into becoming valid power.
+        recent = self.accepted_at is not None and 0 <= now - self.accepted_at <= 2.5
+        if self.spike_filter and watts >= 800 and (
+                not recent or watts > self.accepted_power + 200):
+            self.rejected_samples += 1
+            self.last_rejected = dict(power_w=watts, raw_hex=data.hex(),
+                                      reason='high_power_without_ramp')
+            if self.reject:
+                self.reject(data, now)
+            return
+        self.accepted_power, self.accepted_at = watts, now
         if 'crank' in fields:
             current=struct.unpack('<HH', fields['crank'])
             if self.crank is not None:
@@ -159,4 +178,6 @@ class MeterConnection(SensorConnection):
     def status(self, now):
         return dict(address=self.address,adapter=self.adapter,connected=self.ready,error=self.error,
                     feature_hex=self.feature_hex,sensor_location=self.location,
-                    cadence=self.cadence,**self.reading.status(now))
+                    cadence=self.cadence,spike_filter=self.spike_filter,
+                    rejected_samples=self.rejected_samples,last_rejected=self.last_rejected,
+                    **self.reading.status(now))

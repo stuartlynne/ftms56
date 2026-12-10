@@ -402,7 +402,12 @@ async def serve(sock, primary, endpoints, serial=None):
         writer.close()
 
 
-class RedundantWorker:
+from .worker_lifecycle import GracefulWorker
+
+
+class RedundantWorker(GracefulWorker):
+    shutdown_grace = 10
+
     def __init__(self, primary, endpoints, serial=None):
         parent, child = socket.socketpair()
         try:
@@ -414,14 +419,7 @@ class RedundantWorker:
         finally:
             child.close()
         self.sock = parent
-
-    def close(self):
-        self.sock.close()
-        try:
-            self.process.wait(timeout=1)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(timeout=2)
+        self.init_shutdown(endpoints['ble']['address'], endpoints['ble']['adapter'])
 
 
 if __name__ == '__main__':

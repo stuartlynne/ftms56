@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 from uuid import UUID
+from .worker_lifecycle import GracefulWorker
 
 from .protocol import (CHARACTERISTICS, DISCOVER, NOTIFY, READ, SUBSCRIBE, WRITE,
                        NO_CHARACTERISTIC, NO_SERVICE, UNSUPPORTED, WRITE_FAILED,
@@ -126,7 +127,8 @@ async def worker(sock, address, adapter, timeout, pair=False):
     reader, writer = await asyncio.open_connection(sock=sock)
     client = None
     phase = 'resolving adapter'
-    try:
+    async def connected_session():
+        nonlocal client, phase, adapter
         async with asyncio.timeout(timeout):
             from .controllers import resolve_adapter
             adapter = await resolve_adapter(adapter)
@@ -141,6 +143,18 @@ async def worker(sock, address, adapter, timeout, pair=False):
             await client.connect()
         phase = 'serving GATT requests'
         await serve(reader, writer, client)
+
+    async def parent_closed():
+        # Detect EOF even while scanning/connecting, before serve() reads IPC.
+        while not reader.at_eof():
+            await asyncio.sleep(.05)
+
+    session = asyncio.create_task(connected_session())
+    eof = asyncio.create_task(parent_closed())
+    try:
+        done, _ = await asyncio.wait((session, eof), return_when=asyncio.FIRST_COMPLETED)
+        if session in done:
+            session.result()
     except Exception as exc:
         detail = f'{address} on {adapter}: {phase}: {type(exc).__name__}: {exc}'
         LOG.error("BLE upstream: %s", detail)
@@ -151,15 +165,20 @@ async def worker(sock, address, adapter, timeout, pair=False):
             except (OSError, ConnectionError):
                 pass
     finally:
-        writer.close()
-        if client is not None and client.is_connected:
+        session.cancel()
+        eof.cancel()
+        await asyncio.gather(session, eof, return_exceptions=True)
+        # Also clean up a partially completed connect/service discovery.
+        if client is not None:
             try:
-                await asyncio.wait_for(client.disconnect(), 2)
+                await asyncio.wait_for(client.disconnect(), 5)
             except Exception as exc:
-                LOG.warning("BLE disconnect: %s", exc)
+                LOG.warning("BLE disconnect failed for %s on %s: %s: %s",
+                            address, adapter, type(exc).__name__, exc)
+        writer.close()
 
 
-class BleWorker:
+class BleWorker(GracefulWorker):
     def __init__(self, address, adapter="hci0", timeout=35, pair=False):
         parent, child = socket.socketpair()
         try:
@@ -172,22 +191,15 @@ class BleWorker:
         finally:
             child.close()
         self.sock = parent
-
-    def close(self):
-        self.sock.close()
-        try:
-            self.process.wait(timeout=.25)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(timeout=1)
+        self.init_shutdown(address, adapter)
 
 
-async def discover(timeout=8, adapter="hci0", power_only=False, hrm_only=False):
+async def discover(timeout=8, adapter="hci0", power_only=False, hrm_only=False, moxy_only=False):
     from bleak import BleakScanner
     from .controllers import resolve_adapter
     adapter = await resolve_adapter(adapter)
     devices = await BleakScanner.discover(timeout=timeout, return_adv=True,
-        service_uuids=(["0000180d-0000-1000-8000-00805f9b34fb"] if hrm_only else ["00001818-0000-1000-8000-00805f9b34fb"] if power_only else
+        service_uuids=(["6404d801-4cb9-11e8-b566-0800200c9a66"] if moxy_only else ["0000180d-0000-1000-8000-00805f9b34fb"] if hrm_only else ["00001818-0000-1000-8000-00805f9b34fb"] if power_only else
                        ["00001818-0000-1000-8000-00805f9b34fb", "00001826-0000-1000-8000-00805f9b34fb"]),
         bluez={"adapter": adapter})
     return [dict(name=a.local_name or d.name, address=d.address, rssi=a.rssi,

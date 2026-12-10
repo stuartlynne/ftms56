@@ -43,7 +43,7 @@ class SensorConnection:
 
     def close(self):
         if self.worker:
-            self.worker.close()
+            getattr(self.worker, "close_async", self.worker.close)()
             self.worker = None
         self.ready = False
 
@@ -117,6 +117,8 @@ class SensorConnection:
                 if now < self.next_connect:
                     return
                 from .ble import BleWorker
+                if getattr(BleWorker, "is_retiring", lambda *_: False)(self.address, self.adapter):
+                    return
 
                 self.worker = (
                     BleWorker(self.address, self.adapter, self.timeout, pair=True)

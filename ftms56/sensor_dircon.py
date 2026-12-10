@@ -1,8 +1,10 @@
-"""Read-only standard sensor profiles for independent DIRCON identities.
+"""Read-only sensor profiles for independent DIRCON identities.
 
 Measurement payloads are original sensor packets, never trainer fallback values.
-No sensor control/calibration or vendor-specific operations are forwarded.
+No sensor control, calibration or historical-data operations are forwarded.
 """
+
+import time
 
 from .protocol import (
     CHARACTERISTICS,
@@ -23,6 +25,7 @@ from .protocol import (
     bluetooth_uuid,
 )
 from .power import POWER_FEATURE, SENSOR_LOCATION
+from .moxy import MOXY_SERVICE, MOXY_DATA
 
 DEVICE_INFO = bluetooth_uuid(0x180A)
 MODEL = bluetooth_uuid(0x2A24)
@@ -33,9 +36,14 @@ MANUFACTURER = bluetooth_uuid(0x2A29)
 class SensorProfile:
     def __init__(self, kind, name, serial):
         self.kind, self.name, self.serial = kind, name, serial
-        self.service = CYCLING_POWER if kind == "power" else HEART_RATE
-        self.measurement = POWER_DATA if kind == "power" else HEART_DATA
+        self.service, self.measurement = {
+            "power": (CYCLING_POWER, POWER_DATA),
+            "hrm": (HEART_RATE, HEART_DATA),
+            "moxy": (MOXY_SERVICE, MOXY_DATA),
+        }[kind]
         self.chars = {self.measurement: 4}
+        if kind == "moxy":
+            self.chars[self.measurement] = 5  # Read + Notify, as in the profile.
         if kind == "power":
             self.chars.update({POWER_FEATURE: 1, SENSOR_LOCATION: 1})
         self.info = {
@@ -69,6 +77,10 @@ class SensorProfile:
             return packet.reply(code=NO_CHARACTERISTIC)
         if packet.op == READ:
             value = self.info.get(uuid)
+            if self.kind == "moxy" and uuid == self.measurement:
+                value = sensor.latest_raw(time.monotonic()) if sensor else None
+                if value is None:
+                    return packet.reply(code=UNEXPECTED)
             if self.kind == "power" and uuid == POWER_FEATURE:
                 feature = sensor.feature_hex if sensor else None
                 # Preserve measurement capabilities and force/torque context;

@@ -193,11 +193,6 @@ class Relay:
                     reader_task.cancel()
                     await asyncio.gather(reader_task, return_exceptions=True)
                 if helper:
-                    # IPC EOF lets the helper disconnect BLE (up to two seconds).
-                    # Its generic close fallback kills after 250 ms, which can
-                    # otherwise leave BlueZ connected and prevent rediscovery.
-                    try: await asyncio.to_thread(helper.process.wait, timeout=3)
-                    except subprocess.TimeoutExpired: pass
                     await asyncio.to_thread(helper.close)
             await asyncio.sleep(2)
 
